@@ -31,9 +31,23 @@ const ACTION_FILTERS = [
   "PO_REVALIDATED",
   "PO_VALIDATION_FAILED",
   "PO_DOCUMENT_UPLOADED",
+  "PO_EXPORTED",
   "LOGIN_SUCCESS",
   "LOGIN_FAILED",
 ];
+
+function getActionBadgeClass(action: string): string {
+  if (action.includes("APPROVED") || action.includes("VERIFIED")) {
+    return "border-emerald-200 bg-emerald-50 text-emerald-900";
+  }
+  if (action.includes("REJECTED") || action.includes("FAILED")) {
+    return "border-rose-200 bg-rose-50 text-rose-900";
+  }
+  if (action.includes("SUBMITTED") || action.includes("CORRECTION")) {
+    return "border-amber-200 bg-amber-50 text-amber-900";
+  }
+  return "border-[#BFDBFE] bg-[#EFF6FF] text-[#1E40AF]";
+}
 
 function AuditContent({ user }: { user: SessionUser }) {
   const canRead = user.permissions.includes("audit:read");
@@ -67,7 +81,9 @@ function AuditContent({ user }: { user: SessionUser }) {
       setTotal(data.pagination.total);
       setTotalPages(data.pagination.totalPages);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load audit logs.");
+      setError(
+        err instanceof Error ? err.message : "Failed to load audit logs."
+      );
     } finally {
       setLoading(false);
     }
@@ -79,7 +95,7 @@ function AuditContent({ user }: { user: SessionUser }) {
 
   if (!canRead) {
     return (
-      <div className="rounded-xl border border-amber-200 bg-amber-50 p-6">
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 shadow-xs">
         <h1 className="text-lg font-bold text-amber-900">Access Restricted</h1>
         <p className="mt-1 text-sm text-amber-800">
           Audit logs are restricted to ADMIN and FINANCE roles.
@@ -90,21 +106,21 @@ function AuditContent({ user }: { user: SessionUser }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-2xl font-bold tracking-tight text-[#1E3A8A]">
             Audit Trail &amp; Activity Logs
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             Immutable record of logins, PO lifecycle transitions, validations,
-            finance decisions, and document uploads.
+            finance decisions, exports, and document uploads.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <label
             htmlFor="audit-action"
-            className="text-xs font-semibold uppercase text-slate-500"
+            className="text-xs font-semibold uppercase tracking-wide text-slate-600"
           >
             Action
           </label>
@@ -115,7 +131,7 @@ function AuditContent({ user }: { user: SessionUser }) {
               setActionFilter(e.target.value);
               setPage(1);
             }}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 focus:border-[#1E40AF] focus:outline-none"
           >
             {ACTION_FILTERS.map((a) => (
               <option key={a || "all"} value={a}>
@@ -127,25 +143,33 @@ function AuditContent({ user }: { user: SessionUser }) {
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+        >
           {error}
         </div>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="overflow-hidden rounded-xl border border-[#DBEAFE] bg-white shadow-xs">
         {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">
-            Loading audit trail...
+          <div className="space-y-3 p-6">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div
+                key={i}
+                className="h-9 animate-pulse rounded-lg bg-slate-100"
+              />
+            ))}
           </div>
         ) : items.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500">
+          <div className="p-10 text-center text-sm text-slate-500">
             No audit records found for this filter.
           </div>
         ) : (
           <>
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-200 text-xs">
-                <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+                <thead className="bg-[#F8FAFC] text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   <tr>
                     <th className="px-4 py-3">Timestamp (IST)</th>
                     <th className="px-4 py-3">Action</th>
@@ -156,32 +180,43 @@ function AuditContent({ user }: { user: SessionUser }) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {items.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50">
-                      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-600">
+                    <tr key={row.id} className="hover:bg-[#EFF6FF]/50">
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-600 tabular-nums">
                         {new Date(row.createdAt).toLocaleString("en-IN", {
                           timeZone: "Asia/Kolkata",
                         })}
                       </td>
-                      <td className="px-4 py-2.5">
-                        <span className="rounded bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-800">
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        <span
+                          className={`inline-flex rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${getActionBadgeClass(row.action)}`}
+                        >
                           {row.action}
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 text-slate-700">
-                        {row.actor
-                          ? `${row.actor.name} (${row.actor.role})`
-                          : "System / Anonymous"}
+                      <td className="whitespace-nowrap px-4 py-2.5 text-slate-700">
+                        {row.actor ? (
+                          <span>
+                            <strong className="font-semibold text-slate-900">
+                              {row.actor.name}
+                            </strong>{" "}
+                            <span className="text-slate-500">
+                              ({row.actor.role})
+                            </span>
+                          </span>
+                        ) : (
+                          "System / Anonymous"
+                        )}
                       </td>
-                      <td className="px-4 py-2.5 font-mono">
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono">
                         {row.purchaseOrder ? (
                           <Link
                             href={`/dashboard/pos/${row.purchaseOrder.id}`}
-                            className="font-semibold text-blue-700 hover:underline"
+                            className="font-semibold text-[#1E40AF] hover:underline"
                           >
                             {row.purchaseOrder.poNumber}
                           </Link>
                         ) : (
-                          "—"
+                          <span className="text-slate-400">—</span>
                         )}
                       </td>
                       <td className="max-w-xs truncate px-4 py-2.5 font-mono text-[11px] text-slate-500">
@@ -193,17 +228,23 @@ function AuditContent({ user }: { user: SessionUser }) {
               </table>
             </div>
 
-            <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+            <div className="flex items-center justify-between border-t border-[#DBEAFE] bg-[#F8FAFC] px-4 py-3 text-xs text-slate-600">
               <span>
-                Page <strong>{page}</strong> of <strong>{totalPages}</strong> (
-                {total} events)
+                Page <strong className="font-mono text-[#1E3A8A]">{page}</strong>{" "}
+                of{" "}
+                <strong className="font-mono text-[#1E3A8A]">
+                  {totalPages}
+                </strong>{" "}
+                <span className="font-mono text-slate-500">
+                  ({total} events)
+                </span>
               </span>
               <div className="flex gap-2">
                 <button
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40"
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Previous
                 </button>
@@ -211,7 +252,7 @@ function AuditContent({ user }: { user: SessionUser }) {
                   type="button"
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40"
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Next
                 </button>

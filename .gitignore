@@ -37,3 +37,7 @@ FDE_Assignment/
 
 # OCR runtime language cache
 *.traineddata
+
+# Local agent skills (kept out of git)
+.agent/
+.shared/
