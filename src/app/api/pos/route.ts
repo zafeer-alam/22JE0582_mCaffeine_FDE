@@ -27,6 +27,8 @@ export async function GET(request: NextRequest) {
     limit: sp.get("limit") ?? undefined,
     status: sp.get("status") || undefined,
     search: sp.get("search") || undefined,
+    fromDate: sp.get("fromDate") || undefined,
+    toDate: sp.get("toDate") || undefined,
   });
 
   if (!parsed.success) {
@@ -39,7 +41,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const { page, limit, status, search } = parsed.data;
+  const { page, limit, status, search, fromDate, toDate } = parsed.data;
   const baseWhere = getVisiblePOWhere(auth.user);
 
   const filterClauses: Prisma.PurchaseOrderWhereInput[] = [baseWhere];
@@ -52,6 +54,14 @@ export async function GET(request: NextRequest) {
         { poNumber: { contains: search, mode: "insensitive" } },
         { vendorName: { contains: search, mode: "insensitive" } },
       ],
+    });
+  }
+  if (fromDate || toDate) {
+    filterClauses.push({
+      poDate: {
+        ...(fromDate ? { gte: new Date(`${fromDate}T00:00:00.000Z`) } : {}),
+        ...(toDate ? { lte: new Date(`${toDate}T23:59:59.999Z`) } : {}),
+      },
     });
   }
 

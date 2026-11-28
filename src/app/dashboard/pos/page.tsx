@@ -43,6 +43,8 @@ function POListContent({ user }: { user: SessionUser }) {
     totalPages: 1,
   });
   const [statusFilter, setStatusFilter] = useState<"" | POStatus>("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [activeSearch, setActiveSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -59,6 +61,8 @@ function POListContent({ user }: { user: SessionUser }) {
       });
       if (statusFilter) params.set("status", statusFilter);
       if (activeSearch) params.set("search", activeSearch);
+      if (fromDate) params.set("fromDate", fromDate);
+      if (toDate) params.set("toDate", toDate);
 
       const res = await fetch(`/api/pos?${params.toString()}`, {
         cache: "no-store",
@@ -80,7 +84,18 @@ function POListContent({ user }: { user: SessionUser }) {
     } finally {
       setLoading(false);
     }
-  }, [page, statusFilter, activeSearch]);
+  }, [page, statusFilter, activeSearch, fromDate, toDate]);
+
+  const exportParams = new URLSearchParams({ format: "csv" });
+  if (statusFilter) exportParams.set("status", statusFilter);
+  if (activeSearch) exportParams.set("search", activeSearch);
+  if (fromDate) exportParams.set("fromDate", fromDate);
+  if (toDate) exportParams.set("toDate", toDate);
+  const csvExportUrl = `/api/pos/export?${exportParams.toString()}`;
+  const jsonExportUrl = `/api/pos/export?${new URLSearchParams({
+    ...Object.fromEntries(exportParams.entries()),
+    format: "json",
+  }).toString()}`;
 
   useEffect(() => {
     void loadList();
@@ -106,14 +121,28 @@ function POListContent({ user }: { user: SessionUser }) {
             role.
           </p>
         </div>
-        {canCreate && (
-          <Link
-            href="/dashboard/pos/new"
-            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={csvExportUrl}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            + New PO
-          </Link>
-        )}
+            Export CSV
+          </a>
+          <a
+            href={jsonExportUrl}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Export JSON
+          </a>
+          {canCreate && (
+            <Link
+              href="/dashboard/pos/new"
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              + New PO
+            </Link>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -149,7 +178,28 @@ function POListContent({ user }: { user: SessionUser }) {
           )}
         </form>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="date"
+            aria-label="From date"
+            value={fromDate}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900"
+          />
+          <span className="text-xs text-slate-400">to</span>
+          <input
+            type="date"
+            aria-label="To date"
+            value={toDate}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900"
+          />
           <label
             htmlFor="status-filter"
             className="text-xs font-semibold uppercase tracking-wide text-slate-500"
