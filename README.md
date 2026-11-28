@@ -110,6 +110,8 @@ flowchart LR
 ## 7. Key Decisions, Libraries & Known Limitations
 
 - **Stack & Libraries:** Next.js 15 (App Router, TypeScript), Tailwind CSS v4, Prisma 6 + Neon PostgreSQL, `@supabase/supabase-js`, `jose` (JWT), `bcryptjs`, `zod`, `unpdf`, `tesseract.js`, `@napi-rs/canvas`.
+- **Starter Template:** None — initialized from scratch with Next.js App Router and Tailwind CSS v4.
+- **AI Transcript:** Full unedited single-session AI transcript exported in [`ai-session/transcript.md`](./ai-session/transcript.md) (no separate inline autocomplete used outside the Antigravity session).
 - **Money & Dates:** Money is stored as `Decimal(12, 2)` and computed in integer paise (`src/lib/po-validation.ts`) to eliminate floating-point drift; dates are stored as ISO `YYYY-MM-DD` and displayed as `DD-MM-YYYY`.
 - **Known Limitations & Next Steps:**
   - Rate limiting (`src/lib/rate-limit.ts`) is process-local in-memory; multi-instance production deployments should move it to Redis/Upstash.
