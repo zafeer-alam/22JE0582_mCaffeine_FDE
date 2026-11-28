@@ -95,6 +95,7 @@ async function main() {
 
   // 2. Idempotently seed accounts (passwords always supplied via environment variables)
   const fallbackDevPassword = process.env.SEED_DEFAULT_PASSWORD;
+  const rotateExisting = process.env.ROTATE_EXISTING_PASSWORDS === "true";
 
   for (const account of SEED_USERS) {
     const roleId = roleMap.get(account.role);
@@ -108,12 +109,28 @@ async function main() {
     });
 
     if (existing) {
+      let nextPasswordHash: string | undefined;
+      if (rotateExisting) {
+        const rawPassword =
+          process.env[account.passwordEnvKey] ||
+          (isProd ? "" : fallbackDevPassword);
+        if (!rawPassword) {
+          throw new Error(
+            isProd
+              ? `Missing required password env var ${account.passwordEnvKey} for password rotation.`
+              : `Missing rotation password for ${account.email}: set ${account.passwordEnvKey} or SEED_DEFAULT_PASSWORD in .env.`
+          );
+        }
+        nextPasswordHash = await bcrypt.hash(rawPassword, BCRYPT_ROUNDS);
+      }
+
       await prisma.user.update({
         where: { email: account.email },
         data: {
           name: account.name,
           roleId,
           isActive: true,
+          ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
         },
       });
     } else {
