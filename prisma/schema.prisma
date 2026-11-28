@@ -49,9 +49,10 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  role           Role            @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  purchaseOrders PurchaseOrder[] @relation("PurchaseOrderCreator")
-  auditLogs      AuditLog[]
+  role                  Role            @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  purchaseOrders        PurchaseOrder[] @relation("PurchaseOrderCreator")
+  decidedPurchaseOrders PurchaseOrder[] @relation("PurchaseOrderDecider")
+  auditLogs             AuditLog[]
 
   @@index([roleId])
   @@map("users")
@@ -67,17 +68,42 @@ model PurchaseOrder {
   status           PurchaseOrderStatus @default(DRAFT)
   extractionMethod ExtractionMethod    @default(MANUAL) @map("extraction_method")
   pdfStorageKey    String?             @map("pdf_storage_key")
+  rejectionReason  String?             @map("rejection_reason")
+  submittedAt      DateTime?           @map("submitted_at")
+  decidedAt        DateTime?           @map("decided_at")
+  decidedById      String?             @map("decided_by_id")
   creatorId        String              @map("creator_id")
   createdAt        DateTime            @default(now()) @map("created_at")
   updatedAt        DateTime            @updatedAt @map("updated_at")
 
-  creator   User       @relation("PurchaseOrderCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  creator   User         @relation("PurchaseOrderCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  decidedBy User?        @relation("PurchaseOrderDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  lineItems POLineItem[]
   auditLogs AuditLog[]
 
   @@index([creatorId])
+  @@index([decidedById])
   @@index([status])
   @@index([poDate])
   @@map("purchase_orders")
+}
+
+model POLineItem {
+  id              String   @id @default(cuid())
+  purchaseOrderId String   @map("purchase_order_id")
+  sku             String?
+  description     String
+  quantity        Int
+  unitPrice       Decimal  @db.Decimal(12, 2) @map("unit_price")
+  totalAmount     Decimal  @db.Decimal(12, 2) @map("total_amount")
+  sortOrder       Int      @default(0) @map("sort_order")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseOrderId])
+  @@map("po_line_items")
 }
 
 model AuditLog {

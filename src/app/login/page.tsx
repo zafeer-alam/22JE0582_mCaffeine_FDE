@@ -169,14 +169,22 @@ export default function LoginPage() {
                 </p>
               )}
 
-              <button
-                type="button"
-                onClick={() => void handleLogout()}
-                disabled={loggingOut}
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-60"
-              >
-                {loggingOut ? "Signing out..." : "Sign out"}
-              </button>
+              <div className="flex flex-col gap-2">
+                <Link
+                  href="/dashboard"
+                  className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-slate-800"
+                >
+                  Open Dashboard &rarr;
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  disabled={loggingOut}
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-60"
+                >
+                  {loggingOut ? "Signing out..." : "Sign out"}
+                </button>
+              </div>
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4" noValidate>
