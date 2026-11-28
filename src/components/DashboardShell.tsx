@@ -5,19 +5,38 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { NotificationBell } from "@/components/NotificationBell";
 
+export type UserRole =
+  | "ADMIN"
+  | "CREATOR"
+  | "APPROVER"
+  | "CREATOR_APPROVER"
+  | "PROCUREMENT"
+  | "FINANCE";
+
 export interface SessionUser {
   id: string;
   email: string;
   name: string;
-  role: "ADMIN" | "PROCUREMENT" | "FINANCE" | "APPROVER";
+  role: UserRole;
   permissions: string[];
 }
 
-const ROLE_STYLES: Record<SessionUser["role"], string> = {
+const ROLE_STYLES: Record<UserRole, string> = {
   ADMIN: "bg-[#1E3A8A] text-white border-[#1E3A8A]",
+  CREATOR: "bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]",
   PROCUREMENT: "bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]",
-  FINANCE: "bg-amber-50 text-amber-900 border-amber-200",
   APPROVER: "bg-emerald-50 text-emerald-900 border-emerald-200",
+  CREATOR_APPROVER: "bg-amber-50 text-amber-900 border-amber-200",
+  FINANCE: "bg-slate-100 text-slate-700 border-slate-200",
+};
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  ADMIN: "Admin",
+  CREATOR: "Creator",
+  PROCUREMENT: "Creator",
+  APPROVER: "Approver",
+  CREATOR_APPROVER: "Creator + Approver",
+  FINANCE: "Finance",
 };
 
 export function DashboardShell({
@@ -175,7 +194,7 @@ export function DashboardShell({
             <span
               className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${ROLE_STYLES[user.role]}`}
             >
-              {user.role}
+              {ROLE_LABELS[user.role]}
             </span>
             <button
               type="button"

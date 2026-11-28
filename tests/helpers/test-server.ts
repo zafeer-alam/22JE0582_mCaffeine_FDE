@@ -7,6 +7,31 @@ export interface TestServerHandle {
   stop: () => Promise<void>;
 }
 
+/**
+ * Resolves the integration-test account password from SEED_DEFAULT_PASSWORD
+ * in process.env or local .env (never hardcoded in source control).
+ */
+export function getTestUserPassword(): string {
+  if (process.env.SEED_DEFAULT_PASSWORD) {
+    return process.env.SEED_DEFAULT_PASSWORD;
+  }
+  const envPath = path.resolve(process.cwd(), ".env");
+  if (fs.existsSync(envPath)) {
+    const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+    const match = lines.find((l) => l.startsWith("SEED_DEFAULT_PASSWORD="));
+    if (match) {
+      const value = match
+        .slice("SEED_DEFAULT_PASSWORD=".length)
+        .trim()
+        .replace(/^["']|["']$/g, "");
+      if (value) return value;
+    }
+  }
+  throw new Error(
+    "Missing SEED_DEFAULT_PASSWORD environment variable for integration tests. Set it in .env or the shell environment."
+  );
+}
+
 async function isReachable(url: string): Promise<boolean> {
   try {
     const res = await fetch(`${url}/login`, { signal: AbortSignal.timeout(2000) });

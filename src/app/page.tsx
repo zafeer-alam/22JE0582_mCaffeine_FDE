@@ -17,9 +17,9 @@ const CAPABILITIES = [
     icon: <path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />,
   },
   {
-    title: "Multi-Level Approval Routing",
+    title: "Server-Enforced Approval Workflow",
     description:
-      "Threshold-driven L1 & L2 approvals (₹1,50,000+), self-approval prevention, and Finance GST sign-off.",
+      "Single-stage DRAFT → SUBMITTED → APPROVED / REJECTED flow with strict separation of duties — nobody can approve their own PO.",
     icon: (
       <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 7a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
     ),

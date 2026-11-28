@@ -18,10 +18,6 @@ import {
   POValidationPanel,
   type ValidationRunItem,
 } from "@/components/POValidationPanel";
-import {
-  FinanceReviewPanel,
-  type ApprovalStepItem,
-} from "@/components/FinanceReviewPanel";
 import type { StructuredPOExtraction } from "@/lib/po-structured-parser";
 import { formatDisplayDate, formatINR } from "@/lib/po-validation";
 
@@ -50,19 +46,11 @@ interface PODetail {
   rejectionReason: string | null;
   lastValidationStatus?: "PASS" | "WARNING" | "FAIL" | null;
   lastValidatedAt?: string | null;
-  requiredApprovalLevels?: number;
-  currentApprovalLevel?: number;
-  financeStatus?: string;
-  gstVerified?: boolean;
-  financeNotes?: string | null;
-  financeReviewedAt?: string | null;
   submittedAt: string | null;
   decidedAt: string | null;
   creatorId: string;
   creator: { id: string; name: string; email: string } | null;
   decidedBy: { id: string; name: string; email: string } | null;
-  financeReviewedBy?: { id: string; name: string; email: string } | null;
-  approvalSteps?: ApprovalStepItem[];
   lineItems: Array<{
     id: string;
     sku: string | null;
@@ -110,9 +98,21 @@ function PODetailContent({ user }: { user: SessionUser }) {
     setPoDate(data.poDate);
     setVendorName(data.vendorName);
     setVendorGstin(data.vendorGstin ?? "");
-    setSubtotal(data.subtotal !== null && data.subtotal !== undefined ? data.subtotal.toFixed(2) : "");
-    setTaxRate(data.taxRate !== null && data.taxRate !== undefined ? String(data.taxRate) : "");
-    setTaxAmount(data.taxAmount !== null && data.taxAmount !== undefined ? data.taxAmount.toFixed(2) : "");
+    setSubtotal(
+      data.subtotal !== null && data.subtotal !== undefined
+        ? data.subtotal.toFixed(2)
+        : ""
+    );
+    setTaxRate(
+      data.taxRate !== null && data.taxRate !== undefined
+        ? String(data.taxRate)
+        : ""
+    );
+    setTaxAmount(
+      data.taxAmount !== null && data.taxAmount !== undefined
+        ? data.taxAmount.toFixed(2)
+        : ""
+    );
     setDocumentTotal(data.documentTotal.toFixed(2));
     setLineItems(
       data.lineItems.map((li) => ({
@@ -150,8 +150,9 @@ function PODetailContent({ user }: { user: SessionUser }) {
 
   if (loading) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-white p-8 text-sm text-slate-500">
-        Loading Purchase Order...
+      <div className="space-y-4">
+        <div className="h-10 w-64 animate-pulse rounded-lg bg-slate-200" />
+        <div className="h-64 animate-pulse rounded-xl border border-[#DBEAFE] bg-white" />
       </div>
     );
   }
@@ -159,12 +160,12 @@ function PODetailContent({ user }: { user: SessionUser }) {
   if (error || !po) {
     return (
       <div className="space-y-4 rounded-xl border border-rose-200 bg-rose-50 p-6">
-        <p className="text-sm font-medium text-rose-700">
+        <p className="text-sm font-medium text-rose-800">
           {error || "Purchase Order not found."}
         </p>
         <Link
           href="/dashboard/pos"
-          className="inline-flex rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
+          className="inline-flex h-9 items-center rounded-lg bg-[#1E40AF] px-4 text-xs font-semibold text-white hover:bg-[#1E3A8A]"
         >
           &larr; Back to Purchase Orders
         </Link>
@@ -173,26 +174,18 @@ function PODetailContent({ user }: { user: SessionUser }) {
   }
 
   const isOwner = po.creatorId === user.id;
+  const isCreator = user.permissions.includes("po:create");
+  const isApprover = user.permissions.includes("po:approve");
   const isEditableStatus = po.status === "DRAFT" || po.status === "REJECTED";
-  const canEdit =
-    isEditableStatus &&
-    (user.role === "ADMIN" || (user.role === "PROCUREMENT" && isOwner));
-  const canDelete =
-    po.status === "DRAFT" &&
-    (user.role === "ADMIN" || (user.role === "PROCUREMENT" && isOwner));
+
+  // Assignment rules: only the PO's creator can edit/submit while DRAFT or REJECTED
+  const canEdit = isEditableStatus && isCreator && isOwner;
+  const canDelete = po.status === "DRAFT" && isCreator && isOwner;
   const canSubmit = canEdit;
-  const hasApproveRole =
-    user.role === "ADMIN" || user.role === "APPROVER";
-  const activeLevel = po.currentApprovalLevel || 1;
-  const totalLevels = po.requiredApprovalLevels || 1;
-  const canDecideCurrentLevel =
-    activeLevel === 2 ? user.role === "ADMIN" : hasApproveRole;
-  const canDecide =
-    po.status === "SUBMITTED" && canDecideCurrentLevel && !isOwner;
-  const selfApprovalBlocked =
-    po.status === "SUBMITTED" && hasApproveRole && isOwner;
-  const canFinanceReview =
-    user.role === "FINANCE" || user.role === "ADMIN";
+
+  // Assignment rules: only an Approver who did NOT create the PO can approve or reject SUBMITTED POs
+  const canDecide = po.status === "SUBMITTED" && isApprover && !isOwner;
+  const selfApprovalBlocked = po.status === "SUBMITTED" && isApprover && isOwner;
 
   const grandTotalPaise = computeGrandTotalPaise(lineItems);
 
@@ -254,7 +247,11 @@ function PODetailContent({ user }: { user: SessionUser }) {
         return;
       }
       syncForm(data.purchaseOrder);
-      setActionSuccess("Purchase Order submitted for approval.");
+      setActionSuccess(
+        po?.status === "REJECTED"
+          ? "Purchase Order resubmitted for approval."
+          : "Purchase Order submitted for approval."
+      );
     } catch {
       setActionError("Network error while submitting Purchase Order.");
     } finally {
@@ -277,7 +274,7 @@ function PODetailContent({ user }: { user: SessionUser }) {
         return;
       }
       syncForm(data.purchaseOrder);
-      setActionSuccess("Purchase Order approved.");
+      setActionSuccess("Purchase Order approved (final).");
     } catch {
       setActionError("Network error while approving Purchase Order.");
     } finally {
@@ -307,7 +304,7 @@ function PODetailContent({ user }: { user: SessionUser }) {
       syncForm(data.purchaseOrder);
       setShowRejectModal(false);
       setRejectReason("");
-      setActionSuccess("Purchase Order rejected.");
+      setActionSuccess("Purchase Order rejected and returned to creator.");
     } catch {
       setActionError("Network error while rejecting Purchase Order.");
     } finally {
@@ -316,7 +313,9 @@ function PODetailContent({ user }: { user: SessionUser }) {
   }
 
   async function handleDelete() {
-    if (!window.confirm(`Delete draft PO ${po?.poNumber}? This cannot be undone.`)) {
+    if (
+      !window.confirm(`Delete draft PO ${po?.poNumber}? This cannot be undone.`)
+    ) {
       return;
     }
     setActionError(null);
@@ -338,24 +337,25 @@ function PODetailContent({ user }: { user: SessionUser }) {
 
   return (
     <div className="space-y-6">
+      {/* Header & Primary Actions */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <Link
             href="/dashboard/pos"
-            className="text-xs font-medium text-slate-500 hover:text-slate-800"
+            className="text-xs font-semibold text-slate-500 hover:text-[#1E40AF]"
           >
             &larr; Back to Purchase Orders
           </Link>
           <div className="mt-1 flex items-center gap-3">
-            <h1 className="font-mono text-2xl font-bold text-slate-900">
+            <h1 className="font-mono text-2xl font-bold text-[#1E3A8A]">
               {po.poNumber}
             </h1>
             <StatusBadge status={po.status} />
           </div>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1 text-xs text-slate-600">
             Created by <strong>{po.creator?.name ?? "Unknown"}</strong> (
-            {po.creator?.email}) • PO Date:{" "}
-            <strong>{formatDisplayDate(po.poDate)}</strong>
+            <span className="font-mono">{po.creator?.email}</span>) • PO Date:{" "}
+            <strong className="font-mono">{formatDisplayDate(po.poDate)}</strong>
           </p>
         </div>
 
@@ -365,9 +365,11 @@ function PODetailContent({ user }: { user: SessionUser }) {
               type="button"
               disabled={busy}
               onClick={() => void handleSubmitPO()}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              className="h-10 rounded-lg bg-[#1E40AF] px-4 text-xs font-semibold text-white shadow-xs hover:bg-[#1E3A8A] disabled:opacity-60"
             >
-              Submit for Approval
+              {po.status === "REJECTED"
+                ? "Resubmit for Approval"
+                : "Submit for Approval"}
             </button>
           )}
           {canDelete && (
@@ -375,44 +377,83 @@ function PODetailContent({ user }: { user: SessionUser }) {
               type="button"
               disabled={busy}
               onClick={() => void handleDelete()}
-              className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+              className="h-10 rounded-lg border border-rose-300 bg-white px-4 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
             >
               Delete Draft
             </button>
           )}
-          {canDecide && (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleApprove()}
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-              >
-                Approve PO {totalLevels === 2 ? `(L${activeLevel}/${totalLevels})` : ""}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setShowRejectModal(true)}
-                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
-              >
-                Reject PO
-              </button>
-            </>
-          )}
         </div>
       </div>
 
-      {selfApprovalBlocked && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
-          Separation of duties: You created this Purchase Order, so another
-          authorized approver must approve or reject it.
+      {/* Single-Stage Approver Decision Panel */}
+      {canDecide && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-5 shadow-xs">
+          <div>
+            <h2 className="text-sm font-bold text-[#1E3A8A]">
+              Approver Decision Required
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-700">
+              Review the line items, totals, validation checks, and source PDF
+              below, then approve or reject this Purchase Order.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleApprove()}
+              className="h-10 rounded-lg bg-emerald-600 px-5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+            >
+              Approve PO
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setShowRejectModal(true)}
+              className="h-10 rounded-lg bg-[#DC2626] px-5 text-xs font-semibold text-white shadow-xs hover:bg-rose-700 disabled:opacity-60"
+            >
+              Reject PO
+            </button>
+          </div>
         </div>
       )}
 
+      {/* Separation of Duties Notice */}
+      {selfApprovalBlocked && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+          Separation of duties: You created this Purchase Order, so another
+          authorized Approver must approve or reject it.
+        </div>
+      )}
+
+      {/* Approved Final Banner */}
+      {po.status === "APPROVED" && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+          <strong>Approved (Final &amp; Locked):</strong> Approved by{" "}
+          <strong>{po.decidedBy?.name ?? "Approver"}</strong>
+          {po.decidedAt
+            ? ` on ${new Date(po.decidedAt).toLocaleString("en-IN", {
+                timeZone: "Asia/Kolkata",
+              })} IST`
+            : ""}
+          . No further edits or status changes are permitted.
+        </div>
+      )}
+
+      {/* Rejection Reason Banner */}
       {po.status === "REJECTED" && po.rejectionReason && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-          <p className="font-semibold">Rejection Reason</p>
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-sm text-rose-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold">
+              Rejected by {po.decidedBy?.name ?? "Approver"}
+            </p>
+            {canEdit && (
+              <span className="text-xs font-medium text-rose-700">
+                Edit the fields below, click Save Changes, then click Resubmit
+                for Approval.
+              </span>
+            )}
+          </div>
           <p className="mt-1">{po.rejectionReason}</p>
         </div>
       )}
@@ -420,7 +461,7 @@ function PODetailContent({ user }: { user: SessionUser }) {
       {actionError && (
         <div
           role="alert"
-          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
         >
           {actionError}
         </div>
@@ -432,10 +473,11 @@ function PODetailContent({ user }: { user: SessionUser }) {
         </div>
       )}
 
+      {/* PO Header & Line Items Form */}
       <form onSubmit={handleSave} className="space-y-6">
-        <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 rounded-xl border border-[#DBEAFE] bg-white p-6 shadow-xs sm:grid-cols-2">
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
               PO Number
             </label>
             <input
@@ -443,12 +485,12 @@ function PODetailContent({ user }: { user: SessionUser }) {
               disabled={!canEdit}
               value={poNumber}
               onChange={(e) => setPoNumber(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+              className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
               PO Date
             </label>
             <input
@@ -456,12 +498,12 @@ function PODetailContent({ user }: { user: SessionUser }) {
               disabled={!canEdit}
               value={poDate}
               onChange={(e) => setPoDate(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+              className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
               Vendor Name
             </label>
             <input
@@ -469,12 +511,12 @@ function PODetailContent({ user }: { user: SessionUser }) {
               disabled={!canEdit}
               value={vendorName}
               onChange={(e) => setVendorName(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+              className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
               Vendor GSTIN (Optional)
             </label>
             <input
@@ -483,13 +525,13 @@ function PODetailContent({ user }: { user: SessionUser }) {
               value={vendorGstin}
               onChange={(e) => setVendorGstin(e.target.value)}
               placeholder="27AAKCP1234F1Z5"
-              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+              className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
             />
           </div>
 
           <div className="grid grid-cols-3 gap-2">
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
                 Subtotal (₹)
               </label>
               <input
@@ -500,11 +542,11 @@ function PODetailContent({ user }: { user: SessionUser }) {
                 value={subtotal}
                 onChange={(e) => setSubtotal(e.target.value)}
                 placeholder="Auto"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+                className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
                 GST (%)
               </label>
               <input
@@ -516,11 +558,11 @@ function PODetailContent({ user }: { user: SessionUser }) {
                 value={taxRate}
                 onChange={(e) => setTaxRate(e.target.value)}
                 placeholder="18"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+                className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
                 Tax (₹)
               </label>
               <input
@@ -531,14 +573,14 @@ function PODetailContent({ user }: { user: SessionUser }) {
                 value={taxAmount}
                 onChange={(e) => setTaxAmount(e.target.value)}
                 placeholder="0.00"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+                className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
               />
             </div>
           </div>
 
           <div>
             <div className="flex items-center justify-between">
-              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
                 Document Total (₹)
               </label>
               {canEdit && grandTotalPaise > 0 && (
@@ -547,7 +589,7 @@ function PODetailContent({ user }: { user: SessionUser }) {
                   onClick={() =>
                     setDocumentTotal((grandTotalPaise / 100).toFixed(2))
                   }
-                  className="text-xs font-semibold text-blue-700 hover:underline"
+                  className="text-xs font-semibold text-[#1E40AF] hover:underline"
                 >
                   Match Calculated ({formatINR(grandTotalPaise / 100)})
                 </button>
@@ -560,7 +602,7 @@ function PODetailContent({ user }: { user: SessionUser }) {
               disabled={!canEdit}
               value={documentTotal}
               onChange={(e) => setDocumentTotal(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+              className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
             />
           </div>
         </div>
@@ -572,11 +614,11 @@ function PODetailContent({ user }: { user: SessionUser }) {
         />
 
         {canEdit && (
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
             <button
               type="submit"
               disabled={busy}
-              className="rounded-lg border border-slate-900 bg-white px-5 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50 disabled:opacity-60"
+              className="h-10 rounded-lg border border-[#1E40AF] bg-white px-5 text-sm font-semibold text-[#1E40AF] hover:bg-[#EFF6FF] disabled:opacity-60"
             >
               {busy ? "Saving..." : "Save Changes"}
             </button>
@@ -584,22 +626,7 @@ function PODetailContent({ user }: { user: SessionUser }) {
         )}
       </form>
 
-      {/* Multi-Level Approval Routing & Finance Review */}
-      <FinanceReviewPanel
-        purchaseOrderId={po.id}
-        poStatus={po.status}
-        requiredApprovalLevels={totalLevels}
-        currentApprovalLevel={po.currentApprovalLevel ?? 0}
-        approvalSteps={po.approvalSteps ?? []}
-        financeStatus={po.financeStatus ?? "NOT_REQUIRED"}
-        gstVerified={po.gstVerified ?? false}
-        financeNotes={po.financeNotes ?? null}
-        financeReviewedBy={po.financeReviewedBy ?? null}
-        canFinanceReview={canFinanceReview}
-        onUpdated={loadPO}
-      />
-
-      {/* Mathematical Validation & PDF Reconciliation Dashboard */}
+      {/* Mathematical Validation & PDF Reconciliation Panel */}
       <POValidationPanel
         purchaseOrderId={po.id}
         validationRuns={po.validationRuns ?? []}
@@ -617,8 +644,10 @@ function PODetailContent({ user }: { user: SessionUser }) {
           if (sd.poDate.value) setPoDate(sd.poDate.value);
           if (sd.vendorName.value) setVendorName(sd.vendorName.value);
           if (sd.gstin.value) setVendorGstin(sd.gstin.value);
-          if (sd.subtotal.value !== null) setSubtotal(sd.subtotal.value.toFixed(2));
-          if (sd.taxAmount.value !== null) setTaxAmount(sd.taxAmount.value.toFixed(2));
+          if (sd.subtotal.value !== null)
+            setSubtotal(sd.subtotal.value.toFixed(2));
+          if (sd.taxAmount.value !== null)
+            setTaxAmount(sd.taxAmount.value.toFixed(2));
           if (sd.grandTotal.value !== null) {
             setDocumentTotal(sd.grandTotal.value.toFixed(2));
           }
@@ -638,33 +667,32 @@ function PODetailContent({ user }: { user: SessionUser }) {
         }}
       />
 
-      {/* Audit & Approval History */}
-      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">
-          Approval &amp; Audit History
+      {/* Append-Only Action & Audit History */}
+      <div className="rounded-xl border border-[#DBEAFE] bg-white p-6 shadow-xs">
+        <h2 className="text-sm font-semibold text-[#1E3A8A]">
+          Action &amp; Audit History (Append-Only)
         </h2>
         {po.auditLogs.length === 0 ? (
           <p className="mt-2 text-xs text-slate-500">No audit events yet.</p>
         ) : (
-          <ol className="mt-4 space-y-3 border-l-2 border-slate-200 pl-4">
+          <ol className="mt-4 space-y-3 border-l-2 border-[#DBEAFE] pl-4">
             {po.auditLogs.map((entry) => {
               const reason =
-                entry.metadata &&
-                typeof entry.metadata.reason === "string"
+                entry.metadata && typeof entry.metadata.reason === "string"
                   ? entry.metadata.reason
                   : null;
               return (
                 <li key={entry.id} className="text-xs">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-800">
+                    <span className="rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#1E40AF]">
                       {entry.action}
                     </span>
-                    <span className="font-medium text-slate-700">
+                    <span className="font-medium text-slate-800">
                       {entry.actor
                         ? `${entry.actor.name} (${entry.actor.role})`
                         : "System"}
                     </span>
-                    <span className="text-slate-400">
+                    <span className="font-mono text-slate-500">
                       {new Date(entry.createdAt).toLocaleString("en-IN", {
                         timeZone: "Asia/Kolkata",
                       })}{" "}
@@ -672,7 +700,9 @@ function PODetailContent({ user }: { user: SessionUser }) {
                     </span>
                   </div>
                   {reason && (
-                    <p className="mt-1 text-rose-700">Remark: {reason}</p>
+                    <p className="mt-1 font-medium text-rose-700">
+                      Remark: {reason}
+                    </p>
                   )}
                 </li>
               );
@@ -684,13 +714,13 @@ function PODetailContent({ user }: { user: SessionUser }) {
       {/* Reject Modal */}
       {showRejectModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
-            <h3 className="text-base font-bold text-slate-900">
+          <div className="w-full max-w-md rounded-xl border border-[#DBEAFE] bg-white p-6 shadow-xl">
+            <h3 className="text-base font-bold text-[#1E3A8A]">
               Reject Purchase Order {po.poNumber}
             </h3>
             <p className="mt-1 text-xs text-slate-600">
-              A rejection reason is mandatory and will be recorded in the audit
-              trail.
+              A rejection reason is mandatory and will be recorded in the
+              append-only action history.
             </p>
             <form onSubmit={handleReject} className="mt-4 space-y-4">
               <textarea
@@ -700,20 +730,20 @@ function PODetailContent({ user }: { user: SessionUser }) {
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
                 placeholder="Explain what needs to be corrected..."
-                className="w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-900 focus:border-rose-600 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-900 focus:border-[#DC2626] focus:outline-none"
               />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowRejectModal(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="h-9 rounded-lg border border-slate-300 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busy || rejectReason.trim().length < 3}
-                  className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                  className="h-9 rounded-lg bg-[#DC2626] px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
                 >
                   {busy ? "Rejecting..." : "Confirm Rejection"}
                 </button>

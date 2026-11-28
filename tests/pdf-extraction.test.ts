@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
-import { startTestServer, type TestServerHandle } from "./helpers/test-server";
+import {
+  getTestUserPassword,
+  startTestServer,
+  type TestServerHandle,
+} from "./helpers/test-server";
 import {
   buildStoragePath,
   deletePdfFromStorage,
@@ -259,7 +263,7 @@ describe("Extraction Pipeline: Real Sample PDFs (L1 Digital, Garbled Detection &
 describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanup & RBAC", () => {
   const PORT = 3096;
   let BASE = `http://127.0.0.1:${PORT}`;
-  const DEV_PASSWORD = process.env.SEED_DEFAULT_PASSWORD || "DevPass@123!";
+  const DEV_PASSWORD = getTestUserPassword();
   const RUN_ID = `PDFTEST-${Date.now()}`;
 
   let server: TestServerHandle | null = null;
@@ -310,15 +314,15 @@ describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanu
   });
 
   test("enforces upload validation, RBAC, IDOR, private signed URL, and audit log", async () => {
-    const procCookie = await loginAs("procurement@mcaffeine.local");
+    const creator1Cookie = await loginAs("creator1@mcaffeine.local");
+    const creator2Cookie = await loginAs("creator2@mcaffeine.local");
     const adminCookie = await loginAs("admin@mcaffeine.local");
-    const financeCookie = await loginAs("finance@mcaffeine.local");
-    const approverCookie = await loginAs("approver@mcaffeine.local");
+    const approver1Cookie = await loginAs("approver1@mcaffeine.local");
 
-    // Create a DRAFT PO as Procurement
+    // Create a DRAFT PO as Creator1
     const poRes = await fetch(`${BASE}/api/pos`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: procCookie },
+      headers: { "Content-Type": "application/json", Cookie: creator1Cookie },
       body: JSON.stringify({
         poNumber: `${RUN_ID}-001`,
         poDate: "2026-11-28",
@@ -331,29 +335,29 @@ describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanu
     const po = ((await poRes.json()) as { purchaseOrder: { id: string } }).purchaseOrder;
     createdPOIds.push(po.id);
 
-    // Create a DRAFT PO as Admin (for cross-user IDOR check)
-    const adminPoRes = await fetch(`${BASE}/api/pos`, {
+    // Create a DRAFT PO as Creator2 (for cross-creator IDOR check)
+    const creator2PoRes = await fetch(`${BASE}/api/pos`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: adminCookie },
+      headers: { "Content-Type": "application/json", Cookie: creator2Cookie },
       body: JSON.stringify({
         poNumber: `${RUN_ID}-002`,
         poDate: "2026-11-28",
-        vendorName: "Admin Only Vendor",
+        vendorName: "Creator2 Only Vendor",
         documentTotal: 1000,
         lineItems: [{ description: "Labels", quantity: 10, unitPrice: 100 }],
       }),
     });
-    assert.equal(adminPoRes.status, 201);
-    const adminPo = ((await adminPoRes.json()) as { purchaseOrder: { id: string } }).purchaseOrder;
-    createdPOIds.push(adminPo.id);
+    assert.equal(creator2PoRes.status, 201);
+    const creator2Po = ((await creator2PoRes.json()) as { purchaseOrder: { id: string } }).purchaseOrder;
+    createdPOIds.push(creator2Po.id);
 
     const sample1Path = path.resolve("FDE_Assignment/sample_1_digital.pdf");
     const pdfBytes = fs.existsSync(sample1Path)
       ? fs.readFileSync(sample1Path)
       : Buffer.from("%PDF-1.4\nPO Number: PO-2026-001\n%%EOF");
 
-    // 1. Unauthorized upload (Finance -> 403, Approver -> 403)
-    for (const cookie of [financeCookie, approverCookie]) {
+    // 1. Unauthorized upload (Admin -> 403, Approver -> 403)
+    for (const cookie of [adminCookie, approver1Cookie]) {
       const fd = new FormData();
       fd.append("purchaseOrderId", po.id);
       fd.append("file", new Blob([pdfBytes], { type: "application/pdf" }), "sample_1.pdf");
@@ -365,14 +369,14 @@ describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanu
       assert.equal(r.status, 403);
     }
 
-    // 2. Cross-user upload (Procurement -> Admin's PO -> 404)
+    // 2. Cross-creator upload (Creator1 -> Creator2's PO -> 404)
     {
       const fd = new FormData();
-      fd.append("purchaseOrderId", adminPo.id);
+      fd.append("purchaseOrderId", creator2Po.id);
       fd.append("file", new Blob([pdfBytes], { type: "application/pdf" }), "sample_1.pdf");
       const r = await fetch(`${BASE}/api/pos/upload`, {
         method: "POST",
-        headers: { Cookie: procCookie },
+        headers: { Cookie: creator1Cookie },
         body: fd,
       });
       assert.equal(r.status, 404);
@@ -385,19 +389,19 @@ describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanu
       fd.append("file", new Blob([Buffer.from("not a pdf")], { type: "application/pdf" }), "spoof.pdf");
       const r = await fetch(`${BASE}/api/pos/upload`, {
         method: "POST",
-        headers: { Cookie: procCookie },
+        headers: { Cookie: creator1Cookie },
         body: fd,
       });
       assert.equal(r.status, 400);
     }
 
-    // 4. Valid PDF upload by Procurement -> 201
+    // 4. Valid PDF upload by Creator1 -> 201
     const uploadFd = new FormData();
     uploadFd.append("purchaseOrderId", po.id);
     uploadFd.append("file", new Blob([pdfBytes], { type: "application/pdf" }), "sample_1_digital.pdf");
     const uploadRes = await fetch(`${BASE}/api/pos/upload`, {
       method: "POST",
-      headers: { Cookie: procCookie },
+      headers: { Cookie: creator1Cookie },
       body: uploadFd,
     });
     assert.equal(uploadRes.status, 201);
@@ -414,7 +418,7 @@ describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanu
     // 5. Signed URL generation for owner -> 200 & reachable
     const pdfViewRes = await fetch(
       `${BASE}/api/pos/${po.id}/pdf?documentId=${uploaded.document.id}`,
-      { headers: { Cookie: procCookie } }
+      { headers: { Cookie: creator1Cookie } }
     );
     assert.equal(pdfViewRes.status, 200);
     const pdfViewJson = (await pdfViewRes.json()) as { signedUrl: string; expiresIn: number };
@@ -427,7 +431,7 @@ describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanu
 
     // 6. Cross-user document access: Approver cannot view DRAFT PO PDF -> 404
     const approverPdfRes = await fetch(`${BASE}/api/pos/${po.id}/pdf`, {
-      headers: { Cookie: approverCookie },
+      headers: { Cookie: approver1Cookie },
     });
     assert.equal(approverPdfRes.status, 404);
 

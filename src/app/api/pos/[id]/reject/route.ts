@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(request: NextRequest, context: RouteContext) {
+  // Only APPROVER and CREATOR_APPROVER hold po:reject (ADMIN does not)
   const auth = await requirePermission(request, "po:reject");
   if (!auth.ok) {
     return auth.response;
@@ -51,7 +52,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
         poNumber: true,
         creatorId: true,
         status: true,
-        currentApprovalLevel: true,
       },
     });
 
@@ -77,8 +77,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    const activeLevel = Math.max(1, existing.currentApprovalLevel || 1);
-
     const didReject = await prisma.$transaction(
       async (tx) => {
         const result = await tx.purchaseOrder.updateMany({
@@ -99,16 +97,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
           return false;
         }
 
-        await tx.pOApprovalStep.updateMany({
-          where: { purchaseOrderId: id, level: activeLevel },
-          data: {
-            status: "REJECTED",
-            decidedById: auth.user.id,
-            decidedAt: new Date(),
-            remark: reason,
-          },
-        });
-
         await tx.auditLog.create({
           data: {
             userId: auth.user.id,
@@ -118,7 +106,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
             entityId: id,
             metadata: {
               poNumber: existing.poNumber,
-              level: activeLevel,
               previousStatus: "SUBMITTED",
               newStatus: "REJECTED",
               reason,
@@ -132,7 +119,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
           purchaseOrderId: id,
           type: "PO_REJECTED",
           title: `PO ${existing.poNumber} rejected`,
-          message: `${auth.user.name} rejected ${existing.poNumber} at L${activeLevel}: ${reason}`,
+          message: `${auth.user.name} rejected ${existing.poNumber}: ${reason}`,
         });
 
         return true;
@@ -155,14 +142,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       include: {
         creator: { select: { id: true, name: true, email: true } },
         decidedBy: { select: { id: true, name: true, email: true } },
-        financeReviewedBy: { select: { id: true, name: true, email: true } },
         lineItems: { orderBy: { sortOrder: "asc" } },
-        approvalSteps: {
-          orderBy: { level: "asc" },
-          include: {
-            decidedBy: { select: { id: true, name: true, email: true } },
-          },
-        },
         documents: {
           orderBy: { createdAt: "desc" },
           include: {
@@ -202,7 +182,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
     logInfo("api.pos.reject", "Purchase order rejected", {
       poId: id,
       poNumber: existing.poNumber,
-      level: activeLevel,
       approverId: auth.user.id,
     });
 

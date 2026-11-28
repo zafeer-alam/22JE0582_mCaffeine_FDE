@@ -1,9 +1,14 @@
 import type { Prisma, PurchaseOrderStatus } from "@prisma/client";
 import type { AuthenticatedUser } from "@/lib/auth";
+import { isCreatorRole } from "@/lib/rbac";
 
 /**
  * Returns the Prisma WHERE clause restricting PurchaseOrder listing
- * strictly to records the authenticated user is permitted to see.
+ * strictly to records the authenticated user is permitted to see:
+ * - CREATOR / PROCUREMENT: strictly own POs only.
+ * - APPROVER: submitted, approved, and rejected POs across all creators (never drafts).
+ * - CREATOR_APPROVER (lead1): own POs (including drafts) + submitted/decided POs from all creators.
+ * - ADMIN / FINANCE: all POs for system oversight and audit.
  */
 export function getVisiblePOWhere(
   user: AuthenticatedUser
@@ -12,13 +17,18 @@ export function getVisiblePOWhere(
     case "ADMIN":
     case "FINANCE":
       return {};
+    case "CREATOR":
     case "PROCUREMENT":
       return { creatorId: user.id };
     case "APPROVER":
       return {
+        status: { in: ["SUBMITTED", "APPROVED", "REJECTED"] },
+      };
+    case "CREATOR_APPROVER":
+      return {
         OR: [
-          { status: { in: ["SUBMITTED", "APPROVED", "REJECTED"] } },
           { creatorId: user.id },
+          { status: { in: ["SUBMITTED", "APPROVED", "REJECTED"] } },
         ],
       };
     default:
@@ -36,30 +46,45 @@ export function canViewPO(
   if (user.role === "ADMIN" || user.role === "FINANCE") {
     return true;
   }
-  if (user.role === "PROCUREMENT") {
+  if (user.role === "CREATOR" || user.role === "PROCUREMENT") {
     return po.creatorId === user.id;
   }
   if (user.role === "APPROVER") {
-    return po.status !== "DRAFT" || po.creatorId === user.id;
+    return po.status !== "DRAFT";
+  }
+  if (user.role === "CREATOR_APPROVER") {
+    return po.creatorId === user.id || po.status !== "DRAFT";
   }
   return false;
 }
 
 /**
- * Checks whether the authenticated user can edit a PO (DRAFT or REJECTED only).
+ * Checks whether the authenticated user can edit a PO.
+ * Assignment rules:
+ * - Only Creators (CREATOR, CREATOR_APPROVER, legacy PROCUREMENT) can edit.
+ * - Creators can edit ONLY their own POs, and ONLY while DRAFT or REJECTED.
+ * - Approvers and Admins cannot edit PO contents (403).
+ * - Opening/editing another Creator's PO returns 404 (for pure Creators) or 403 (for Creator+Approver).
  */
 export function canEditPO(
   user: AuthenticatedUser,
   po: { creatorId: string; status: PurchaseOrderStatus }
 ): { allowed: boolean; reason?: string; httpStatus?: 403 | 404 | 409 } {
-  if (user.role !== "ADMIN" && user.role !== "PROCUREMENT") {
+  if (!isCreatorRole(user.role)) {
     return {
       allowed: false,
-      reason: "Forbidden: your role cannot edit Purchase Orders.",
+      reason: "Forbidden: only Creators can edit Purchase Orders.",
       httpStatus: 403,
     };
   }
-  if (user.role === "PROCUREMENT" && po.creatorId !== user.id) {
+  if (po.creatorId !== user.id) {
+    if (user.role === "CREATOR_APPROVER") {
+      return {
+        allowed: false,
+        reason: "Forbidden: you can only edit Purchase Orders that you created.",
+        httpStatus: 403,
+      };
+    }
     return {
       allowed: false,
       reason: "Purchase Order not found.",
@@ -77,24 +102,27 @@ export function canEditPO(
 }
 
 /**
- * Checks whether the authenticated user can delete a PO (DRAFT only).
+ * Checks whether the authenticated user can delete a PO (own DRAFT only).
  */
 export function canDeletePO(
   user: AuthenticatedUser,
   po: { creatorId: string; status: PurchaseOrderStatus }
 ): { allowed: boolean; reason?: string; httpStatus?: 403 | 404 | 409 } {
-  if (user.role !== "ADMIN" && user.role !== "PROCUREMENT") {
+  if (!isCreatorRole(user.role)) {
     return {
       allowed: false,
-      reason: "Forbidden: your role cannot delete Purchase Orders.",
+      reason: "Forbidden: only Creators can delete draft Purchase Orders.",
       httpStatus: 403,
     };
   }
-  if (user.role === "PROCUREMENT" && po.creatorId !== user.id) {
+  if (po.creatorId !== user.id) {
     return {
       allowed: false,
-      reason: "Purchase Order not found.",
-      httpStatus: 404,
+      reason:
+        user.role === "CREATOR_APPROVER"
+          ? "Forbidden: you can only delete your own draft Purchase Orders."
+          : "Purchase Order not found.",
+      httpStatus: user.role === "CREATOR_APPROVER" ? 403 : 404,
     };
   }
   if (po.status !== "DRAFT") {
@@ -168,7 +196,12 @@ export function serializePO(po: {
     entityId: string | null;
     metadata: unknown;
     createdAt: Date;
-    user: { id: string; name: string; email: string; role: { name: string } } | null;
+    user: {
+      id: string;
+      name: string;
+      email: string;
+      role: { name: string };
+    } | null;
   }>;
   documents?: Array<{
     id: string;
@@ -211,19 +244,17 @@ export function serializePO(po: {
     taxRate: po.taxRate ? Number(po.taxRate.toString()) : null,
     documentTotal: docTotalNum,
     calculatedTotal: calcTotalNum,
-    totalsMatch: Math.abs(Math.round(docTotalNum * 100) - Math.round(calcTotalNum * 100)) <= 100,
+    totalsMatch:
+      Math.abs(Math.round(docTotalNum * 100) - Math.round(calcTotalNum * 100)) <=
+      100,
     status: po.status,
     extractionMethod: po.extractionMethod,
     pdfStorageKey: po.pdfStorageKey,
     rejectionReason: po.rejectionReason,
     lastValidationStatus: po.lastValidationStatus ?? null,
-    lastValidatedAt: po.lastValidatedAt ? po.lastValidatedAt.toISOString() : null,
-    requiredApprovalLevels: po.requiredApprovalLevels ?? 1,
-    currentApprovalLevel: po.currentApprovalLevel ?? 0,
-    financeStatus: po.financeStatus ?? "NOT_REQUIRED",
-    gstVerified: po.gstVerified ?? false,
-    financeNotes: po.financeNotes ?? null,
-    financeReviewedAt: po.financeReviewedAt ? po.financeReviewedAt.toISOString() : null,
+    lastValidatedAt: po.lastValidatedAt
+      ? po.lastValidatedAt.toISOString()
+      : null,
     submittedAt: po.submittedAt ? po.submittedAt.toISOString() : null,
     decidedAt: po.decidedAt ? po.decidedAt.toISOString() : null,
     decidedById: po.decidedById,
@@ -232,22 +263,6 @@ export function serializePO(po: {
     updatedAt: po.updatedAt.toISOString(),
     ...(po.creator !== undefined ? { creator: po.creator } : {}),
     ...(po.decidedBy !== undefined ? { decidedBy: po.decidedBy } : {}),
-    ...(po.financeReviewedBy !== undefined
-      ? { financeReviewedBy: po.financeReviewedBy }
-      : {}),
-    ...(po.approvalSteps !== undefined
-      ? {
-          approvalSteps: po.approvalSteps.map((s) => ({
-            id: s.id,
-            level: s.level,
-            requiredRole: s.requiredRole,
-            status: s.status,
-            decidedAt: s.decidedAt ? s.decidedAt.toISOString() : null,
-            remark: s.remark,
-            decidedBy: s.decidedBy,
-          })),
-        }
-      : {}),
     ...(po.lineItems !== undefined
       ? {
           lineItems: po.lineItems.map((li) => ({

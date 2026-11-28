@@ -1,42 +1,14 @@
 import type { NotificationType, Prisma, RoleName } from "@prisma/client";
 
-const DEFAULT_HIGH_VALUE_THRESHOLD_INR = 150_000; // ₹1,50,000 triggers L1 + L2 approval
-
-export function getHighValueThresholdInr(): number {
-  const raw = process.env.HIGH_VALUE_PO_THRESHOLD_INR;
-  if (!raw) return DEFAULT_HIGH_VALUE_THRESHOLD_INR;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0
-    ? parsed
-    : DEFAULT_HIGH_VALUE_THRESHOLD_INR;
-}
-
 /**
- * Amount-based multi-level approval routing:
- * - Below ₹1,50,000 -> Level 1 only (APPROVER or ADMIN)
- * - At or above ₹1,50,000 -> Sequential L1 (APPROVER) followed by L2 (ADMIN)
+ * Roles eligible to approve or reject submitted POs (excluding the PO creator).
+ * Admin is explicitly excluded so Admin is never automatically an approver.
  */
-export function getRequiredApprovalLevels(
-  documentTotalInr: number,
-  thresholdInr = getHighValueThresholdInr()
-): { requiredLevels: 1 | 2; steps: Array<{ level: number; requiredRole: RoleName }> } {
-  if (documentTotalInr >= thresholdInr) {
-    return {
-      requiredLevels: 2,
-      steps: [
-        { level: 1, requiredRole: "APPROVER" },
-        { level: 2, requiredRole: "ADMIN" },
-      ],
-    };
-  }
-  return {
-    requiredLevels: 1,
-    steps: [{ level: 1, requiredRole: "APPROVER" }],
-  };
-}
+export const APPROVER_ROLES: RoleName[] = ["APPROVER", "CREATOR_APPROVER"];
 
 /**
- * Creates in-app notifications for all active users matching target roles (excluding optional actor/creator).
+ * Creates in-app notifications for all active users matching target roles
+ * (excluding optional actor/creator).
  */
 export async function notifyRoles(
   tx: Prisma.TransactionClient,
