@@ -128,6 +128,12 @@ export function serializePO(po: {
   rejectionReason: string | null;
   lastValidationStatus?: string | null;
   lastValidatedAt?: Date | null;
+  requiredApprovalLevels?: number;
+  currentApprovalLevel?: number;
+  financeStatus?: string;
+  gstVerified?: boolean;
+  financeNotes?: string | null;
+  financeReviewedAt?: Date | null;
   submittedAt: Date | null;
   decidedAt: Date | null;
   decidedById: string | null;
@@ -136,6 +142,16 @@ export function serializePO(po: {
   updatedAt: Date;
   creator?: { id: string; name: string; email: string } | null;
   decidedBy?: { id: string; name: string; email: string } | null;
+  financeReviewedBy?: { id: string; name: string; email: string } | null;
+  approvalSteps?: Array<{
+    id: string;
+    level: number;
+    requiredRole: string;
+    status: string;
+    decidedAt: Date | null;
+    remark: string | null;
+    decidedBy: { id: string; name: string; email: string } | null;
+  }>;
   lineItems?: Array<{
     id: string;
     sku: string | null;
@@ -202,6 +218,12 @@ export function serializePO(po: {
     rejectionReason: po.rejectionReason,
     lastValidationStatus: po.lastValidationStatus ?? null,
     lastValidatedAt: po.lastValidatedAt ? po.lastValidatedAt.toISOString() : null,
+    requiredApprovalLevels: po.requiredApprovalLevels ?? 1,
+    currentApprovalLevel: po.currentApprovalLevel ?? 0,
+    financeStatus: po.financeStatus ?? "NOT_REQUIRED",
+    gstVerified: po.gstVerified ?? false,
+    financeNotes: po.financeNotes ?? null,
+    financeReviewedAt: po.financeReviewedAt ? po.financeReviewedAt.toISOString() : null,
     submittedAt: po.submittedAt ? po.submittedAt.toISOString() : null,
     decidedAt: po.decidedAt ? po.decidedAt.toISOString() : null,
     decidedById: po.decidedById,
@@ -210,6 +232,22 @@ export function serializePO(po: {
     updatedAt: po.updatedAt.toISOString(),
     ...(po.creator !== undefined ? { creator: po.creator } : {}),
     ...(po.decidedBy !== undefined ? { decidedBy: po.decidedBy } : {}),
+    ...(po.financeReviewedBy !== undefined
+      ? { financeReviewedBy: po.financeReviewedBy }
+      : {}),
+    ...(po.approvalSteps !== undefined
+      ? {
+          approvalSteps: po.approvalSteps.map((s) => ({
+            id: s.id,
+            level: s.level,
+            requiredRole: s.requiredRole,
+            status: s.status,
+            decidedAt: s.decidedAt ? s.decidedAt.toISOString() : null,
+            remark: s.remark,
+            decidedBy: s.decidedBy,
+          })),
+        }
+      : {}),
     ...(po.lineItems !== undefined
       ? {
           lineItems: po.lineItems.map((li) => ({

@@ -35,7 +35,14 @@ export async function GET(request: NextRequest, context: RouteContext) {
       include: {
         creator: { select: { id: true, name: true, email: true } },
         decidedBy: { select: { id: true, name: true, email: true } },
+        financeReviewedBy: { select: { id: true, name: true, email: true } },
         lineItems: { orderBy: { sortOrder: "asc" } },
+        approvalSteps: {
+          orderBy: { level: "asc" },
+          include: {
+            decidedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
         documents: {
           orderBy: { createdAt: "desc" },
           include: {
@@ -266,7 +273,14 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       include: {
         creator: { select: { id: true, name: true, email: true } },
         decidedBy: { select: { id: true, name: true, email: true } },
+        financeReviewedBy: { select: { id: true, name: true, email: true } },
         lineItems: { orderBy: { sortOrder: "asc" } },
+        approvalSteps: {
+          orderBy: { level: "asc" },
+          include: {
+            decidedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
         documents: {
           orderBy: { createdAt: "desc" },
           include: {

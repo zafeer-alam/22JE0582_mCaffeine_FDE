@@ -5,6 +5,10 @@ import { getClientIp } from "@/lib/auth";
 import { requirePermission } from "@/lib/rbac";
 import { serializePO } from "@/lib/po-auth";
 import { runPOValidationAndReconciliation } from "@/lib/po-reconciliation";
+import {
+  getRequiredApprovalLevels,
+  notifyRoles,
+} from "@/lib/approval-routing";
 import { logError, logInfo, logWarn } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
@@ -67,7 +71,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    // Run full server-side mathematical validation & PDF reconciliation before submission
+    const docTotalNum = Number(existing.documentTotal.toString());
     const latestDoc = existing.documents[0] ?? null;
     const report = runPOValidationAndReconciliation(
       {
@@ -79,7 +83,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         subtotal: existing.subtotal ? Number(existing.subtotal.toString()) : null,
         taxAmount: existing.taxAmount ? Number(existing.taxAmount.toString()) : null,
         taxRate: existing.taxRate ? Number(existing.taxRate.toString()) : null,
-        documentTotal: Number(existing.documentTotal.toString()),
+        documentTotal: docTotalNum,
         lineItems: existing.lineItems.map((li) => ({
           sku: li.sku,
           description: li.description,
@@ -92,47 +96,50 @@ export async function POST(request: NextRequest, context: RouteContext) {
     );
 
     if (report.overallStatus === "FAIL") {
-      await prisma.$transaction(async (tx) => {
-        const failedRun = await tx.pOValidationRun.create({
-          data: {
-            purchaseOrderId: id,
-            documentId: latestDoc?.id ?? null,
-            triggeredById: auth.user.id,
-            triggerType: "ON_SUBMIT",
-            overallStatus: report.overallStatus,
-            mathStatus: report.mathStatus,
-            reconciliationStatus: report.reconciliationStatus,
-            criticalCount: report.criticalCount,
-            warningCount: report.warningCount,
-            report: report as unknown as Prisma.InputJsonValue,
-          },
-        });
-
-        await tx.purchaseOrder.update({
-          where: { id },
-          data: {
-            lastValidationStatus: "FAIL",
-            lastValidatedAt: new Date(),
-          },
-        });
-
-        await tx.auditLog.create({
-          data: {
-            userId: auth.user.id,
-            purchaseOrderId: id,
-            action: "PO_VALIDATION_FAILED",
-            entityType: "POValidationRun",
-            entityId: failedRun.id,
-            metadata: {
-              poNumber: existing.poNumber,
+      await prisma.$transaction(
+        async (tx) => {
+          const failedRun = await tx.pOValidationRun.create({
+            data: {
+              purchaseOrderId: id,
+              documentId: latestDoc?.id ?? null,
+              triggeredById: auth.user.id,
+              triggerType: "ON_SUBMIT",
+              overallStatus: report.overallStatus,
+              mathStatus: report.mathStatus,
+              reconciliationStatus: report.reconciliationStatus,
               criticalCount: report.criticalCount,
               warningCount: report.warningCount,
-              discrepancyCodes: report.discrepancies.map((d) => d.code),
+              report: report as unknown as Prisma.InputJsonValue,
             },
-            ipAddress,
-          },
-        });
-      });
+          });
+
+          await tx.purchaseOrder.update({
+            where: { id },
+            data: {
+              lastValidationStatus: "FAIL",
+              lastValidatedAt: new Date(),
+            },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              userId: auth.user.id,
+              purchaseOrderId: id,
+              action: "PO_VALIDATION_FAILED",
+              entityType: "POValidationRun",
+              entityId: failedRun.id,
+              metadata: {
+                poNumber: existing.poNumber,
+                criticalCount: report.criticalCount,
+                warningCount: report.warningCount,
+                discrepancyCodes: report.discrepancies.map((d) => d.code),
+              },
+              ipAddress,
+            },
+          });
+        },
+        { maxWait: 10000, timeout: 15000 }
+      );
 
       const firstCritical = report.discrepancies.find((d) => d.severity === "FAIL");
       logWarn("api.pos.submit", "Submission blocked by critical validation failure", {
@@ -152,6 +159,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     const previousStatus = existing.status;
+    const routing = getRequiredApprovalLevels(docTotalNum);
 
     const didSubmit = await prisma.$transaction(
       async (tx) => {
@@ -164,6 +172,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
             status: "SUBMITTED",
             submittedAt: new Date(),
             rejectionReason: null,
+            requiredApprovalLevels: routing.requiredLevels,
+            currentApprovalLevel: 1,
+            financeStatus: "PENDING",
             lastValidationStatus: report.overallStatus,
             lastValidatedAt: new Date(),
           },
@@ -172,6 +183,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
         if (result.count === 0) {
           return false;
         }
+
+        // Reset and create sequential approval steps (L1, and L2 if high-value)
+        await tx.pOApprovalStep.deleteMany({ where: { purchaseOrderId: id } });
+        await tx.pOApprovalStep.createMany({
+          data: routing.steps.map((s) => ({
+            purchaseOrderId: id,
+            level: s.level,
+            requiredRole: s.requiredRole,
+            status: "PENDING",
+          })),
+        });
 
         await tx.pOValidationRun.create({
           data: {
@@ -199,10 +221,30 @@ export async function POST(request: NextRequest, context: RouteContext) {
               poNumber: existing.poNumber,
               previousStatus,
               newStatus: "SUBMITTED",
+              requiredApprovalLevels: routing.requiredLevels,
               validationStatus: report.overallStatus,
             },
             ipAddress,
           },
+        });
+
+        // Notify L1 Approvers and Finance reviewers
+        await notifyRoles(tx, {
+          roles: ["APPROVER"],
+          excludeUserIds: [auth.user.id],
+          purchaseOrderId: id,
+          type: "PO_SUBMITTED",
+          title: `PO ${existing.poNumber} awaiting L1 approval`,
+          message: `${auth.user.name} submitted ${existing.poNumber} (${existing.vendorName}) for ${routing.requiredLevels === 2 ? "L1/L2" : "L1"} approval.`,
+        });
+
+        await notifyRoles(tx, {
+          roles: ["FINANCE"],
+          excludeUserIds: [auth.user.id],
+          purchaseOrderId: id,
+          type: "FINANCE_REVIEW_REQUESTED",
+          title: `Finance review needed: ${existing.poNumber}`,
+          message: `${existing.poNumber} has been submitted and is ready for financial & GST verification.`,
         });
 
         return true;
@@ -222,7 +264,14 @@ export async function POST(request: NextRequest, context: RouteContext) {
       include: {
         creator: { select: { id: true, name: true, email: true } },
         decidedBy: { select: { id: true, name: true, email: true } },
+        financeReviewedBy: { select: { id: true, name: true, email: true } },
         lineItems: { orderBy: { sortOrder: "asc" } },
+        approvalSteps: {
+          orderBy: { level: "asc" },
+          include: {
+            decidedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
         documents: {
           orderBy: { createdAt: "desc" },
           include: {
@@ -262,8 +311,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     logInfo("api.pos.submit", "Purchase order submitted", {
       poId: id,
       poNumber: existing.poNumber,
+      requiredApprovalLevels: routing.requiredLevels,
       userId: auth.user.id,
-      validationStatus: report.overallStatus,
     });
 
     return NextResponse.json(

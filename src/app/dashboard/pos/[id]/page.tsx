@@ -18,6 +18,10 @@ import {
   POValidationPanel,
   type ValidationRunItem,
 } from "@/components/POValidationPanel";
+import {
+  FinanceReviewPanel,
+  type ApprovalStepItem,
+} from "@/components/FinanceReviewPanel";
 import type { StructuredPOExtraction } from "@/lib/po-structured-parser";
 import { formatDisplayDate, formatINR } from "@/lib/po-validation";
 
@@ -46,11 +50,19 @@ interface PODetail {
   rejectionReason: string | null;
   lastValidationStatus?: "PASS" | "WARNING" | "FAIL" | null;
   lastValidatedAt?: string | null;
+  requiredApprovalLevels?: number;
+  currentApprovalLevel?: number;
+  financeStatus?: string;
+  gstVerified?: boolean;
+  financeNotes?: string | null;
+  financeReviewedAt?: string | null;
   submittedAt: string | null;
   decidedAt: string | null;
   creatorId: string;
   creator: { id: string; name: string; email: string } | null;
   decidedBy: { id: string; name: string; email: string } | null;
+  financeReviewedBy?: { id: string; name: string; email: string } | null;
+  approvalSteps?: ApprovalStepItem[];
   lineItems: Array<{
     id: string;
     sku: string | null;
@@ -171,10 +183,16 @@ function PODetailContent({ user }: { user: SessionUser }) {
   const canSubmit = canEdit;
   const hasApproveRole =
     user.role === "ADMIN" || user.role === "APPROVER";
+  const activeLevel = po.currentApprovalLevel || 1;
+  const totalLevels = po.requiredApprovalLevels || 1;
+  const canDecideCurrentLevel =
+    activeLevel === 2 ? user.role === "ADMIN" : hasApproveRole;
   const canDecide =
-    po.status === "SUBMITTED" && hasApproveRole && !isOwner;
+    po.status === "SUBMITTED" && canDecideCurrentLevel && !isOwner;
   const selfApprovalBlocked =
     po.status === "SUBMITTED" && hasApproveRole && isOwner;
+  const canFinanceReview =
+    user.role === "FINANCE" || user.role === "ADMIN";
 
   const grandTotalPaise = computeGrandTotalPaise(lineItems);
 
@@ -370,7 +388,7 @@ function PODetailContent({ user }: { user: SessionUser }) {
                 onClick={() => void handleApprove()}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
               >
-                Approve PO
+                Approve PO {totalLevels === 2 ? `(L${activeLevel}/${totalLevels})` : ""}
               </button>
               <button
                 type="button"
@@ -565,6 +583,21 @@ function PODetailContent({ user }: { user: SessionUser }) {
           </div>
         )}
       </form>
+
+      {/* Multi-Level Approval Routing & Finance Review */}
+      <FinanceReviewPanel
+        purchaseOrderId={po.id}
+        poStatus={po.status}
+        requiredApprovalLevels={totalLevels}
+        currentApprovalLevel={po.currentApprovalLevel ?? 0}
+        approvalSteps={po.approvalSteps ?? []}
+        financeStatus={po.financeStatus ?? "NOT_REQUIRED"}
+        gstVerified={po.gstVerified ?? false}
+        financeNotes={po.financeNotes ?? null}
+        financeReviewedBy={po.financeReviewedBy ?? null}
+        canFinanceReview={canFinanceReview}
+        onUpdated={loadPO}
+      />
 
       {/* Mathematical Validation & PDF Reconciliation Dashboard */}
       <POValidationPanel
