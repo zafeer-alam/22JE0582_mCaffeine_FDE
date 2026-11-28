@@ -79,8 +79,15 @@ export function parseCurrencyAmount(raw: string): number | null {
   return Number.isFinite(num) && num >= 0 ? num : null;
 }
 
+function parseQuantity(raw: string): number | null {
+  const cleaned = raw.replace(/,/g, "").trim();
+  if (!/^\d+$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
 /**
- * Parses DD-MM-YYYY, DD/MM/YYYY, DD.MM.YYYY, YYYY-MM-DD, or "15 Nov 2026" to ISO YYYY-MM-DD.
+ * Parses DD-MM-YYYY, DD/MM/YYYY, DD.MM.YYYY, YYYY-MM-DD, "15 Nov 2026", "28-Nov-2026", etc. to ISO YYYY-MM-DD.
  */
 export function normalizeDateToISO(raw: string): string | null {
   const s = raw.trim();
@@ -103,8 +110,8 @@ export function normalizeDateToISO(raw: string): string | null {
     }
   }
 
-  // 15 Nov 2026 / 15 November 2026
-  const textDate = s.match(/^(\d{1,2})\s+([A-Za-z]{3,9})[,\s]+(\d{4})$/);
+  // 15 Nov 2026 | 28-Nov-2026 | 28/Nov/2026 | 28 November, 2026
+  const textDate = s.match(/^(\d{1,2})[-/.\s]+([A-Za-z]{3,9})[-/.,\s]+(\d{4})$/);
   if (textDate) {
     const [, d, mon, y] = textDate;
     const mm = MONTHS[mon.toLowerCase()];
@@ -153,7 +160,7 @@ export function parseStructuredPOData(
   let poNumber: ExtractedField<string> = emptyField(defaultMethod);
   const poNumMatch = findFirstMatch(pages, [
     /(?:Purchase\s*Order\s*No\.?|PO\s*Number|P\.?O\.?\s*#|Order\s*No\.?)\s*[:#-]?\s*((?=[A-Z0-9/-]*\d)[A-Z0-9][A-Z0-9/-]{3,32})/i,
-    /\b(PO-\d{4}-\d{2,6})\b/i,
+    /\b(PO-[A-Z0-9]{2,8}-\d{2,6})\b/i,
   ]);
   if (poNumMatch?.match[1]) {
     poNumber = {
@@ -164,10 +171,12 @@ export function parseStructuredPOData(
     };
   }
 
-  // 2. PO Date
+  // 2. PO Date (numeric DMY/YMD and named-month formats including 28-Nov-2026 and 15 Nov 2026)
   let poDate: ExtractedField<string> = emptyField(defaultMethod);
+  const dateToken =
+    "(\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{4}|\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|\\d{1,2}[-/.\\s]+[A-Za-z]{3,9}[-/.,\\s]+\\d{4})";
   const dateMatch = findFirstMatch(pages, [
-    /(?:PO\s*Date|Order\s*Date|Date)\s*[:#-]?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i,
+    new RegExp(`(?:PO\\s*Date|Order\\s*Date|Date)\\s*[:#-]?\\s*${dateToken}`, "i"),
   ]);
   if (dateMatch?.match[1]) {
     const normalized = normalizeDateToISO(dateMatch.match[1]);
@@ -189,7 +198,7 @@ export function parseStructuredPOData(
   ]);
   if (vendorMatch?.match[1]) {
     const rawLine = vendorMatch.match[1]
-      .replace(/\s+(?:PO\s*Date|Order\s*Date|GSTIN).*$/i, "")
+      .replace(/\s+(?:PO\s*Date|Order\s*Date|PO\s*Number|GSTIN).*$/i, "")
       .trim();
     if (rawLine.length >= 2) {
       vendorName = {
@@ -200,7 +209,6 @@ export function parseStructuredPOData(
       };
     }
 
-    // Attempt to capture address on the line(s) immediately following Vendor
     const pageObj = pages.find((p) => p.page === vendorMatch.page);
     if (pageObj) {
       const lines = pageObj.text.split(/\r?\n/).map((l) => l.trim());
@@ -214,7 +222,7 @@ export function parseStructuredPOData(
           if (
             !next ||
             /^[-_=]{4,}$/.test(next) ||
-            /^(?:SKU|Sr\.?|Item|GSTIN|PO\s*Number|Description)/i.test(next)
+            /^(?:SKU|Sr\.?|Item|GSTIN|PO\s*Number|Description|Delivery|Buyer|Payment)/i.test(next)
           ) {
             break;
           }
@@ -227,6 +235,53 @@ export function parseStructuredPOData(
             sourcePage: vendorMatch.page,
             extractionMethod: vendorMatch.method,
           };
+        }
+      }
+    }
+  } else {
+    // Letterhead fallback: line immediately after "PURCHASE ORDER" (before address / GSTIN / PO Number)
+    for (const p of pages) {
+      const lines = p.text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const poHeaderIdx = lines.findIndex((l) => /^PURCHASE\s+ORDER$/i.test(l));
+      if (poHeaderIdx >= 0 && poHeaderIdx + 1 < lines.length) {
+        const candidate = lines[poHeaderIdx + 1];
+        if (
+          candidate.length >= 2 &&
+          !/^(?:PO\s*Number|Order\s*No|Date|GSTIN|Buyer|Delivery|SKU|#|Sr\.?|Order\s*Items)/i.test(
+            candidate
+          )
+        ) {
+          vendorName = {
+            value: candidate,
+            confidence: Number((0.82 * confidenceScale).toFixed(2)),
+            sourcePage: p.page,
+            extractionMethod: p.method,
+          };
+
+          const addrLines: string[] = [];
+          for (let j = poHeaderIdx + 2; j < Math.min(poHeaderIdx + 4, lines.length); j++) {
+            const next = lines[j];
+            if (
+              /^(?:GSTIN|PO\s*Number|Order\s*No|Date|Buyer|Delivery|SKU|#|Sr\.?|Order\s*Items)/i.test(
+                next
+              )
+            ) {
+              break;
+            }
+            addrLines.push(next);
+          }
+          if (addrLines.length > 0) {
+            vendorAddress = {
+              value: addrLines.join(", "),
+              confidence: Number((0.74 * confidenceScale).toFixed(2)),
+              sourcePage: p.page,
+              extractionMethod: p.method,
+            };
+          }
+          break;
         }
       }
     }
@@ -246,8 +301,9 @@ export function parseStructuredPOData(
     };
   }
 
-  // 5. Subtotal, Tax, Grand Total
+  // 5. Subtotal, Tax (CGST + SGST, IGST, or generic Tax/GST), and Grand Total
   const amountPattern = `(?:₹|Rs\\.?|INR)?\\s*([\\d,]+(?:\\.\\d{1,2})?)`;
+  const rateSuffix = `(?:\\s*(?:@\\s*\\d+(?:\\.\\d+)?%?\\s*|\\(\\s*\\d+(?:\\.\\d+)?%?\\s*\\)))?`;
 
   let subtotal: ExtractedField<number> = emptyField(defaultMethod);
   const subMatch = findFirstMatch(pages, [
@@ -258,26 +314,65 @@ export function parseStructuredPOData(
     if (val !== null) {
       subtotal = {
         value: val,
-        confidence: Number((0.88 * confidenceScale).toFixed(2)),
+        confidence: Number((0.9 * confidenceScale).toFixed(2)),
         sourcePage: subMatch.page,
         extractionMethod: subMatch.method,
       };
     }
   }
 
+  // Tax extraction: handle separate CGST + SGST lines, IGST, or generic Tax/GST line
+  // Anchored to line start (multiline) so tokens inside PO numbers like "PO-IGST-009" are never matched
   let taxAmount: ExtractedField<number> = emptyField(defaultMethod);
-  const taxMatch = findFirstMatch(pages, [
-    new RegExp(`(?:GST|IGST|CGST\\s*\\+\\s*SGST|Tax\\s*Amount|Total\\s*Tax)\\s*(?:@\\s*\\d+%)?\\s*[:#-]?\\s*${amountPattern}`, "i"),
+  const cgstMatch = findFirstMatch(pages, [
+    new RegExp(`^\\s*CGST${rateSuffix}\\s*[:#-]?\\s*${amountPattern}`, "im"),
   ]);
-  if (taxMatch?.match[1]) {
-    const val = parseCurrencyAmount(taxMatch.match[1]);
-    if (val !== null) {
-      taxAmount = {
-        value: val,
-        confidence: Number((0.82 * confidenceScale).toFixed(2)),
-        sourcePage: taxMatch.page,
-        extractionMethod: taxMatch.method,
-      };
+  const sgstMatch = findFirstMatch(pages, [
+    new RegExp(`^\\s*SGST${rateSuffix}\\s*[:#-]?\\s*${amountPattern}`, "im"),
+  ]);
+  const igstMatch = findFirstMatch(pages, [
+    new RegExp(`^\\s*IGST${rateSuffix}\\s*[:#-]?\\s*${amountPattern}`, "im"),
+  ]);
+
+  const cgstVal = cgstMatch?.match[1] ? parseCurrencyAmount(cgstMatch.match[1]) : null;
+  const sgstVal = sgstMatch?.match[1] ? parseCurrencyAmount(sgstMatch.match[1]) : null;
+  const igstVal = igstMatch?.match[1] ? parseCurrencyAmount(igstMatch.match[1]) : null;
+
+  if (cgstVal !== null || sgstVal !== null) {
+    const totalTaxPaise =
+      (cgstVal !== null ? Math.round(cgstVal * 100) : 0) +
+      (sgstVal !== null ? Math.round(sgstVal * 100) : 0);
+    const refMatch = cgstMatch ?? sgstMatch!;
+    taxAmount = {
+      value: Number((totalTaxPaise / 100).toFixed(2)),
+      confidence: Number((0.92 * confidenceScale).toFixed(2)),
+      sourcePage: refMatch.page,
+      extractionMethod: refMatch.method,
+    };
+  } else if (igstVal !== null && igstMatch) {
+    taxAmount = {
+      value: igstVal,
+      confidence: Number((0.92 * confidenceScale).toFixed(2)),
+      sourcePage: igstMatch.page,
+      extractionMethod: igstMatch.method,
+    };
+  } else {
+    const genericTaxMatch = findFirstMatch(pages, [
+      new RegExp(
+        `(?:Total\\s*Tax|Tax\\s*Amount|CGST\\s*\\+\\s*SGST|\\bGST)${rateSuffix}\\s*[:#-]?\\s*${amountPattern}`,
+        "i"
+      ),
+    ]);
+    if (genericTaxMatch?.match[1]) {
+      const val = parseCurrencyAmount(genericTaxMatch.match[1]);
+      if (val !== null) {
+        taxAmount = {
+          value: val,
+          confidence: Number((0.84 * confidenceScale).toFixed(2)),
+          sourcePage: genericTaxMatch.page,
+          extractionMethod: genericTaxMatch.method,
+        };
+      }
     }
   }
 
@@ -297,32 +392,45 @@ export function parseStructuredPOData(
     }
   }
 
-  // 6. Line Items (supports both standard SKU rows and optional "Sr." numbered rows)
+  // 6. Line Items
+  // Supports:
+  //   Pattern A: [Sr.] SKU Description Qty UnitPrice Amount   (e.g. MC-001 Body Wash 200ml 500 ₹120.00 ₹60,000.00)
+  //   Pattern B: [Sr.] Description SKU Qty UnitPrice Amount   (e.g. 1 Packaging boxes PKG-BOX-001 1,000 25.00 25,000.00)
+  //   Pattern C: Sr.   Description Qty UnitPrice Amount       (without SKU)
   const lineItems: ExtractedLineItem[] = [];
   const moneyToken = `(?:₹|Rs\\.?|INR)?\\s*([\\d,]+(?:\\.\\d{1,2})?)`;
-  // Pattern A: optional Sr. + SKU (e.g. MC-001) + Description + Qty + UnitPrice + Amount
-  const skuRowRegex = new RegExp(
-    `^(?:\\d+\\s+)?([A-Z]{2,6}-\\d{2,6})\\s+(.+?)\\s+(\\d{1,6})\\s+${moneyToken}\\s+${moneyToken}$`
+  const qtyToken = `([\\d,]{1,10})`;
+  const skuToken = `((?=[A-Z0-9-]*\\d)[A-Z]{2,8}(?:-[A-Z0-9]{1,8})+)`;
+
+  const skuFirstRowRegex = new RegExp(
+    `^(?:\\d+\\s+)?${skuToken}\\s+(.+?)\\s+${qtyToken}\\s+${moneyToken}\\s+${moneyToken}$`
   );
-  // Pattern B: Sr. number + Description + Qty + UnitPrice + Amount (without hyphenated SKU)
-  const srRowRegex = new RegExp(
-    `^(\\d{1,3})\\s+([A-Za-z].+?)\\s+(\\d{1,6})\\s+${moneyToken}\\s+${moneyToken}$`
+  const descThenSkuRowRegex = new RegExp(
+    `^(?:\\d+\\s+)?([A-Za-z].+?)\\s+${skuToken}\\s+${qtyToken}\\s+${moneyToken}\\s+${moneyToken}$`
+  );
+  const srOnlyRowRegex = new RegExp(
+    `^(\\d{1,3})\\s+([A-Za-z].+?)\\s+${qtyToken}\\s+${moneyToken}\\s+${moneyToken}$`
   );
 
   for (const p of pages) {
     const lines = p.text.split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim());
     for (const line of lines) {
-      if (!line || /^(?:PO\s*TOTAL|Grand\s*Total|Sub\s*Total|Tax|SKU\s+Description)/i.test(line)) {
+      if (
+        !line ||
+        /^(?:PO\s*TOTAL|Grand\s*Total|Sub\s*-?\s*Total|CGST|SGST|IGST|Tax|SKU\s+Description|#\s+Description)/i.test(
+          line
+        )
+      ) {
         continue;
       }
 
-      const mSku = line.match(skuRowRegex);
-      if (mSku) {
-        const [, sku, desc, qtyStr, unitStr, amtStr] = mSku;
-        const quantity = Number(qtyStr);
+      const mSkuFirst = line.match(skuFirstRowRegex);
+      if (mSkuFirst) {
+        const [, sku, desc, qtyStr, unitStr, amtStr] = mSkuFirst;
+        const quantity = parseQuantity(qtyStr);
         const unitPrice = parseCurrencyAmount(unitStr);
         const totalAmount = parseCurrencyAmount(amtStr);
-        if (quantity > 0 && unitPrice !== null && unitPrice > 0 && totalAmount !== null) {
+        if (quantity && unitPrice !== null && unitPrice > 0 && totalAmount !== null) {
           const mathOk = Math.abs(quantity * unitPrice - totalAmount) <= 1;
           lineItems.push({
             sku,
@@ -338,13 +446,35 @@ export function parseStructuredPOData(
         continue;
       }
 
-      const mSr = line.match(srRowRegex);
-      if (mSr) {
-        const [, , desc, qtyStr, unitStr, amtStr] = mSr;
-        const quantity = Number(qtyStr);
+      const mDescSku = line.match(descThenSkuRowRegex);
+      if (mDescSku) {
+        const [, desc, sku, qtyStr, unitStr, amtStr] = mDescSku;
+        const quantity = parseQuantity(qtyStr);
         const unitPrice = parseCurrencyAmount(unitStr);
         const totalAmount = parseCurrencyAmount(amtStr);
-        if (quantity > 0 && unitPrice !== null && unitPrice > 0 && totalAmount !== null) {
+        if (quantity && unitPrice !== null && unitPrice > 0 && totalAmount !== null) {
+          const mathOk = Math.abs(quantity * unitPrice - totalAmount) <= 1;
+          lineItems.push({
+            sku,
+            description: desc.trim(),
+            quantity,
+            unitPrice,
+            totalAmount,
+            confidence: Number(((mathOk ? 0.94 : 0.72) * confidenceScale).toFixed(2)),
+            sourcePage: p.page,
+            extractionMethod: p.method,
+          });
+        }
+        continue;
+      }
+
+      const mSr = line.match(srOnlyRowRegex);
+      if (mSr) {
+        const [, , desc, qtyStr, unitStr, amtStr] = mSr;
+        const quantity = parseQuantity(qtyStr);
+        const unitPrice = parseCurrencyAmount(unitStr);
+        const totalAmount = parseCurrencyAmount(amtStr);
+        if (quantity && unitPrice !== null && unitPrice > 0 && totalAmount !== null) {
           const mathOk = Math.abs(quantity * unitPrice - totalAmount) <= 1;
           lineItems.push({
             sku: null,
@@ -368,9 +498,10 @@ export function parseStructuredPOData(
     ).toFixed(2)
   );
 
+  const expectedGrandTotal = calculatedLineTotal + (taxAmount.value ?? 0);
   const totalsMatch =
     lineItems.length > 0 && grandTotal.value !== null
-      ? Math.abs(grandTotal.value - calculatedLineTotal) <= 1
+      ? Math.abs(grandTotal.value - expectedGrandTotal) <= 1
       : null;
 
   return {
@@ -386,8 +517,4 @@ export function parseStructuredPOData(
     calculatedLineTotal,
     totalsMatch,
   };
-}
-
-function matchGroup(match: RegExpMatchArray, idx: number): number {
-  return match[idx] ? idx : 0;
 }

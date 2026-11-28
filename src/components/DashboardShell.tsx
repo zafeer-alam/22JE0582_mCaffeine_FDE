@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
+import { NotificationBell } from "@/components/NotificationBell";
 
 export interface SessionUser {
   id: string;
@@ -76,12 +77,16 @@ export function DashboardShell({
   }
 
   const canCreate = user.permissions.includes("po:create");
+  const canReadAudit = user.permissions.includes("audit:read");
 
   const navItems = [
     { href: "/dashboard", label: "Overview", exact: true },
     { href: "/dashboard/pos", label: "Purchase Orders", exact: false },
     ...(canCreate
       ? [{ href: "/dashboard/pos/new", label: "New PO", exact: true }]
+      : []),
+    ...(canReadAudit
+      ? [{ href: "/dashboard/audit", label: "Audit Logs", exact: true }]
       : []),
   ];
 
@@ -123,6 +128,7 @@ export function DashboardShell({
           </div>
 
           <div className="flex items-center gap-3">
+            <NotificationBell />
             <div className="hidden text-right sm:block">
               <p className="text-xs font-semibold text-slate-900">{user.name}</p>
               <p className="text-[11px] text-slate-500">{user.email}</p>

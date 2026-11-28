@@ -1,7 +1,7 @@
 import test, { describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import { PrismaClient } from "@prisma/client";
+import { startTestServer, type TestServerHandle } from "./helpers/test-server";
 import {
   calculateLineItems,
   createPOSchema,
@@ -51,11 +51,11 @@ describe("Unit: Decimal-Safe Line-Item Calculations & Validation", () => {
 
 describe("Integration: Purchase Order CRUD, RBAC, State Machine, Concurrency & Audit Logs", () => {
   const PORT = 3097;
-  const BASE = `http://127.0.0.1:${PORT}`;
+  let BASE = `http://127.0.0.1:${PORT}`;
   const DEV_PASSWORD = process.env.SEED_DEFAULT_PASSWORD || "DevPass@123!";
   const RUN_ID = `TEST-${Date.now()}`;
 
-  let server: ChildProcess;
+  let server: TestServerHandle | null = null;
   const prisma = new PrismaClient();
   const createdPOIds: string[] = [];
 
@@ -73,26 +73,12 @@ describe("Integration: Purchase Order CRUD, RBAC, State Machine, Concurrency & A
   }
 
   before(async () => {
-    server = spawn(
-      "node",
-      ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(PORT)],
-      { stdio: ["ignore", "pipe", "pipe"] }
-    );
-
-    const start = Date.now();
-    while (Date.now() - start < 20000) {
-      try {
-        const res = await fetch(`${BASE}/api/health`);
-        if (res.status === 200) break;
-      } catch {
-        // retry
-      }
-      await new Promise((r) => setTimeout(r, 300));
-    }
+    server = await startTestServer(PORT);
+    BASE = server.baseUrl;
   });
 
   after(async () => {
-    server?.kill("SIGTERM");
+    await server?.stop();
     // Clean up only the test records created during this run
     if (createdPOIds.length > 0) {
       await prisma.auditLog.deleteMany({

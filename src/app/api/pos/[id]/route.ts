@@ -35,11 +35,25 @@ export async function GET(request: NextRequest, context: RouteContext) {
       include: {
         creator: { select: { id: true, name: true, email: true } },
         decidedBy: { select: { id: true, name: true, email: true } },
+        financeReviewedBy: { select: { id: true, name: true, email: true } },
         lineItems: { orderBy: { sortOrder: "asc" } },
+        approvalSteps: {
+          orderBy: { level: "asc" },
+          include: {
+            decidedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
         documents: {
           orderBy: { createdAt: "desc" },
           include: {
             uploadedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        validationRuns: {
+          orderBy: { createdAt: "desc" },
+          take: 10,
+          include: {
+            triggeredBy: { select: { id: true, name: true, email: true } },
           },
         },
         auditLogs: {
@@ -115,7 +129,13 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   try {
     const existing = await prisma.purchaseOrder.findUnique({
       where: { id },
-      select: { id: true, creatorId: true, status: true, poNumber: true },
+      select: {
+        id: true,
+        creatorId: true,
+        status: true,
+        poNumber: true,
+        lastValidationStatus: true,
+      },
     });
 
     if (!existing) {
@@ -133,89 +153,167 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       );
     }
 
-    const { poNumber, poDate, vendorName, documentTotal, lineItems } =
-      parsed.data;
+    const {
+      poNumber,
+      poDate,
+      vendorName,
+      vendorAddress,
+      vendorGstin,
+      subtotal,
+      taxRate,
+      taxAmount,
+      documentTotal,
+      lineItems,
+    } = parsed.data;
     const calc = calculateLineItems(lineItems);
     const documentTotalDecimal = paiseToDecimalString(toPaise(documentTotal));
+    const subtotalDecimal =
+      subtotal !== null && subtotal !== undefined
+        ? paiseToDecimalString(toPaise(subtotal))
+        : null;
+    const taxAmountDecimal =
+      taxAmount !== null && taxAmount !== undefined
+        ? paiseToDecimalString(toPaise(taxAmount))
+        : null;
+    const taxRateDecimal =
+      taxRate !== null && taxRate !== undefined ? taxRate.toFixed(2) : null;
 
-    const updated = await prisma.$transaction(async (tx) => {
-      // Re-verify mutable status inside transaction to prevent concurrent submit race
-      const lockCheck = await tx.purchaseOrder.updateMany({
-        where: {
-          id,
-          status: { in: ["DRAFT", "REJECTED"] },
-        },
-        data: {
-          poNumber,
-          poDate: new Date(`${poDate}T00:00:00.000Z`),
-          vendorName,
-          documentTotal: documentTotalDecimal,
-          calculatedTotal: calc.calculatedTotalDecimal,
-        },
-      });
-
-      if (lockCheck.count === 0) {
-        return null;
-      }
-
-      await tx.pOLineItem.deleteMany({ where: { purchaseOrderId: id } });
-      await tx.pOLineItem.createMany({
-        data: calc.items.map((item) => ({
-          purchaseOrderId: id,
-          sku: item.sku,
-          description: item.description,
-          quantity: item.quantity,
-          unitPrice: item.unitPriceDecimal,
-          totalAmount: item.totalAmountDecimal,
-          sortOrder: item.sortOrder,
-        })),
-      });
-
-      await tx.auditLog.create({
-        data: {
-          userId: auth.user.id,
-          purchaseOrderId: id,
-          action: "PO_UPDATED",
-          entityType: "PurchaseOrder",
-          entityId: id,
-          metadata: {
+    const didUpdate = await prisma.$transaction(
+      async (tx) => {
+        // Re-verify mutable status inside transaction to prevent concurrent submit race
+        const lockCheck = await tx.purchaseOrder.updateMany({
+          where: {
+            id,
+            status: { in: ["DRAFT", "REJECTED"] },
+          },
+          data: {
             poNumber,
+            poDate: new Date(`${poDate}T00:00:00.000Z`),
             vendorName,
+            vendorAddress: vendorAddress || null,
+            vendorGstin: vendorGstin || null,
+            subtotal: subtotalDecimal,
+            taxRate: taxRateDecimal,
+            taxAmount: taxAmountDecimal,
             documentTotal: documentTotalDecimal,
             calculatedTotal: calc.calculatedTotalDecimal,
-            lineItemCount: calc.items.length,
           },
-          ipAddress,
-        },
-      });
+        });
 
-      return tx.purchaseOrder.findUnique({
-        where: { id },
-        include: {
-          creator: { select: { id: true, name: true, email: true } },
-          decidedBy: { select: { id: true, name: true, email: true } },
-          lineItems: { orderBy: { sortOrder: "asc" } },
-          auditLogs: {
-            orderBy: { createdAt: "asc" },
-            include: {
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  role: { select: { name: true } },
-                },
+        if (lockCheck.count === 0) {
+          return false;
+        }
+
+        await tx.pOLineItem.deleteMany({ where: { purchaseOrderId: id } });
+        await tx.pOLineItem.createMany({
+          data: calc.items.map((item) => ({
+            purchaseOrderId: id,
+            sku: item.sku,
+            description: item.description,
+            quantity: item.quantity,
+            unitPrice: item.unitPriceDecimal,
+            totalAmount: item.totalAmountDecimal,
+            sortOrder: item.sortOrder,
+          })),
+        });
+
+        const auditEntries: Prisma.AuditLogCreateManyInput[] = [
+          {
+            userId: auth.user.id,
+            purchaseOrderId: id,
+            action: "PO_UPDATED",
+            entityType: "PurchaseOrder",
+            entityId: id,
+            metadata: {
+              poNumber,
+              vendorName,
+              documentTotal: documentTotalDecimal,
+              calculatedTotal: calc.calculatedTotalDecimal,
+              lineItemCount: calc.items.length,
+            },
+            ipAddress,
+          },
+        ];
+
+        if (
+          existing.lastValidationStatus === "FAIL" ||
+          existing.lastValidationStatus === "WARNING"
+        ) {
+          auditEntries.push({
+            userId: auth.user.id,
+            purchaseOrderId: id,
+            action: "PO_MANUAL_CORRECTION",
+            entityType: "PurchaseOrder",
+            entityId: id,
+            metadata: {
+              poNumber,
+              priorValidationStatus: existing.lastValidationStatus,
+              documentTotal: documentTotalDecimal,
+              calculatedTotal: calc.calculatedTotalDecimal,
+            },
+            ipAddress,
+          });
+        }
+
+        await tx.auditLog.createMany({ data: auditEntries });
+        return true;
+      },
+      { maxWait: 10000, timeout: 15000 }
+    );
+
+    if (!didUpdate) {
+      return NextResponse.json(
+        { error: "Purchase Order is no longer editable." },
+        { status: 409 }
+      );
+    }
+
+    const updated = await prisma.purchaseOrder.findUnique({
+      where: { id },
+      include: {
+        creator: { select: { id: true, name: true, email: true } },
+        decidedBy: { select: { id: true, name: true, email: true } },
+        financeReviewedBy: { select: { id: true, name: true, email: true } },
+        lineItems: { orderBy: { sortOrder: "asc" } },
+        approvalSteps: {
+          orderBy: { level: "asc" },
+          include: {
+            decidedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        documents: {
+          orderBy: { createdAt: "desc" },
+          include: {
+            uploadedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        validationRuns: {
+          orderBy: { createdAt: "desc" },
+          take: 10,
+          include: {
+            triggeredBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        auditLogs: {
+          orderBy: { createdAt: "asc" },
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                role: { select: { name: true } },
               },
             },
           },
         },
-      });
+      },
     });
 
     if (!updated) {
       return NextResponse.json(
-        { error: "Purchase Order is no longer editable." },
-        { status: 409 }
+        { error: "Purchase Order not found." },
+        { status: 404 }
       );
     }
 

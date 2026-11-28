@@ -4,6 +4,7 @@ import { getClientIp } from "@/lib/auth";
 import { requirePermission } from "@/lib/rbac";
 import { rejectPOSchema } from "@/lib/po-validation";
 import { serializePO } from "@/lib/po-auth";
+import { notifyUser } from "@/lib/approval-routing";
 import { logError, logInfo, logWarn } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
@@ -45,7 +46,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
   try {
     const existing = await prisma.purchaseOrder.findUnique({
       where: { id },
-      select: { id: true, poNumber: true, creatorId: true, status: true },
+      select: {
+        id: true,
+        poNumber: true,
+        creatorId: true,
+        status: true,
+        currentApprovalLevel: true,
+      },
     });
 
     if (!existing) {
@@ -55,7 +62,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    // Strict separation of duties: nobody may reject a PO they created
     if (existing.creatorId === auth.user.id) {
       logWarn("api.pos.reject", "Blocked self-rejection attempt", {
         poId: id,
@@ -63,70 +69,78 @@ export async function POST(request: NextRequest, context: RouteContext) {
         role: auth.user.role,
       });
       return NextResponse.json(
-        { error: "Forbidden: you cannot reject a Purchase Order that you created." },
+        {
+          error:
+            "Forbidden: you cannot reject a Purchase Order that you created.",
+        },
         { status: 403 }
       );
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const result = await tx.purchaseOrder.updateMany({
-        where: {
-          id,
-          status: "SUBMITTED",
-        },
-        data: {
-          status: "REJECTED",
-          rejectionReason: reason,
-          decidedById: auth.user.id,
-          decidedAt: new Date(),
-        },
-      });
+    const activeLevel = Math.max(1, existing.currentApprovalLevel || 1);
 
-      if (result.count === 0) {
-        return null;
-      }
-
-      await tx.auditLog.create({
-        data: {
-          userId: auth.user.id,
-          purchaseOrderId: id,
-          action: "PO_REJECTED",
-          entityType: "PurchaseOrder",
-          entityId: id,
-          metadata: {
-            poNumber: existing.poNumber,
-            previousStatus: "SUBMITTED",
-            newStatus: "REJECTED",
-            reason,
+    const didReject = await prisma.$transaction(
+      async (tx) => {
+        const result = await tx.purchaseOrder.updateMany({
+          where: {
+            id,
+            status: "SUBMITTED",
           },
-          ipAddress,
-        },
-      });
+          data: {
+            status: "REJECTED",
+            currentApprovalLevel: 0,
+            rejectionReason: reason,
+            decidedById: auth.user.id,
+            decidedAt: new Date(),
+          },
+        });
 
-      return tx.purchaseOrder.findUnique({
-        where: { id },
-        include: {
-          creator: { select: { id: true, name: true, email: true } },
-          decidedBy: { select: { id: true, name: true, email: true } },
-          lineItems: { orderBy: { sortOrder: "asc" } },
-          auditLogs: {
-            orderBy: { createdAt: "asc" },
-            include: {
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  role: { select: { name: true } },
-                },
-              },
+        if (result.count === 0) {
+          return false;
+        }
+
+        await tx.pOApprovalStep.updateMany({
+          where: { purchaseOrderId: id, level: activeLevel },
+          data: {
+            status: "REJECTED",
+            decidedById: auth.user.id,
+            decidedAt: new Date(),
+            remark: reason,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            userId: auth.user.id,
+            purchaseOrderId: id,
+            action: "PO_REJECTED",
+            entityType: "PurchaseOrder",
+            entityId: id,
+            metadata: {
+              poNumber: existing.poNumber,
+              level: activeLevel,
+              previousStatus: "SUBMITTED",
+              newStatus: "REJECTED",
+              reason,
             },
+            ipAddress,
           },
-        },
-      });
-    });
+        });
 
-    if (!updated) {
+        await notifyUser(tx, {
+          userId: existing.creatorId,
+          purchaseOrderId: id,
+          type: "PO_REJECTED",
+          title: `PO ${existing.poNumber} rejected`,
+          message: `${auth.user.name} rejected ${existing.poNumber} at L${activeLevel}: ${reason}`,
+        });
+
+        return true;
+      },
+      { maxWait: 10000, timeout: 15000 }
+    );
+
+    if (!didReject) {
       return NextResponse.json(
         {
           error:
@@ -136,9 +150,59 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
+    const updated = await prisma.purchaseOrder.findUnique({
+      where: { id },
+      include: {
+        creator: { select: { id: true, name: true, email: true } },
+        decidedBy: { select: { id: true, name: true, email: true } },
+        financeReviewedBy: { select: { id: true, name: true, email: true } },
+        lineItems: { orderBy: { sortOrder: "asc" } },
+        approvalSteps: {
+          orderBy: { level: "asc" },
+          include: {
+            decidedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        documents: {
+          orderBy: { createdAt: "desc" },
+          include: {
+            uploadedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        validationRuns: {
+          orderBy: { createdAt: "desc" },
+          take: 10,
+          include: {
+            triggeredBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        auditLogs: {
+          orderBy: { createdAt: "asc" },
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                role: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!updated) {
+      return NextResponse.json(
+        { error: "Purchase Order not found." },
+        { status: 404 }
+      );
+    }
+
     logInfo("api.pos.reject", "Purchase order rejected", {
       poId: id,
       poNumber: existing.poNumber,
+      level: activeLevel,
       approverId: auth.user.id,
     });
 

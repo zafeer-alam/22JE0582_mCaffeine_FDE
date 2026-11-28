@@ -35,6 +35,35 @@ enum DocumentExtractionStatus {
   FAILED
 }
 
+enum ValidationStatus {
+  PASS
+  WARNING
+  FAIL
+}
+
+enum ApprovalStepStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum FinanceReviewStatus {
+  NOT_REQUIRED
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum NotificationType {
+  PO_SUBMITTED
+  PO_APPROVED_L1
+  PO_APPROVED_FINAL
+  PO_REJECTED
+  FINANCE_REVIEW_REQUESTED
+  FINANCE_VERIFIED
+  FINANCE_REJECTED
+}
+
 model Role {
   id          String   @id @default(cuid())
   name        RoleName @unique
@@ -57,10 +86,14 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  role                  Role            @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  purchaseOrders        PurchaseOrder[] @relation("PurchaseOrderCreator")
-  decidedPurchaseOrders PurchaseOrder[] @relation("PurchaseOrderDecider")
-  uploadedDocuments     PODocument[]    @relation("PODocumentUploader")
+  role                  Role              @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  purchaseOrders        PurchaseOrder[]   @relation("PurchaseOrderCreator")
+  decidedPurchaseOrders PurchaseOrder[]   @relation("PurchaseOrderDecider")
+  financeReviewedPOs    PurchaseOrder[]   @relation("PurchaseOrderFinanceReviewer")
+  uploadedDocuments     PODocument[]      @relation("PODocumentUploader")
+  triggeredValidations  POValidationRun[] @relation("POValidationTrigger")
+  approvalStepsDecided  POApprovalStep[]  @relation("ApprovalStepDecider")
+  notifications         Notification[]
   auditLogs             AuditLog[]
 
   @@index([roleId])
@@ -68,32 +101,52 @@ model User {
 }
 
 model PurchaseOrder {
-  id               String              @id @default(cuid())
-  poNumber         String              @unique @map("po_number")
-  poDate           DateTime            @db.Date @map("po_date")
-  vendorName       String              @map("vendor_name")
-  documentTotal    Decimal             @db.Decimal(12, 2) @map("document_total")
-  calculatedTotal  Decimal             @db.Decimal(12, 2) @map("calculated_total")
-  status           PurchaseOrderStatus @default(DRAFT)
-  extractionMethod ExtractionMethod    @default(MANUAL) @map("extraction_method")
-  pdfStorageKey    String?             @map("pdf_storage_key")
-  rejectionReason  String?             @map("rejection_reason")
-  submittedAt      DateTime?           @map("submitted_at")
-  decidedAt        DateTime?           @map("decided_at")
-  decidedById      String?             @map("decided_by_id")
-  creatorId        String              @map("creator_id")
-  createdAt        DateTime            @default(now()) @map("created_at")
-  updatedAt        DateTime            @updatedAt @map("updated_at")
+  id                     String              @id @default(cuid())
+  poNumber               String              @unique @map("po_number")
+  poDate                 DateTime            @db.Date @map("po_date")
+  vendorName             String              @map("vendor_name")
+  vendorAddress          String?             @map("vendor_address")
+  vendorGstin            String?             @map("vendor_gstin")
+  subtotal               Decimal?            @db.Decimal(12, 2)
+  taxAmount              Decimal?            @db.Decimal(12, 2) @map("tax_amount")
+  taxRate                Decimal?            @db.Decimal(5, 2) @map("tax_rate")
+  documentTotal          Decimal             @db.Decimal(12, 2) @map("document_total")
+  calculatedTotal        Decimal             @db.Decimal(12, 2) @map("calculated_total")
+  status                 PurchaseOrderStatus @default(DRAFT)
+  extractionMethod       ExtractionMethod    @default(MANUAL) @map("extraction_method")
+  pdfStorageKey          String?             @map("pdf_storage_key")
+  rejectionReason        String?             @map("rejection_reason")
+  lastValidationStatus   ValidationStatus?   @map("last_validation_status")
+  lastValidatedAt        DateTime?           @map("last_validated_at")
+  requiredApprovalLevels Int                 @default(1) @map("required_approval_levels")
+  currentApprovalLevel   Int                 @default(0) @map("current_approval_level")
+  financeStatus          FinanceReviewStatus @default(NOT_REQUIRED) @map("finance_status")
+  gstVerified            Boolean             @default(false) @map("gst_verified")
+  financeNotes           String?             @map("finance_notes")
+  financeReviewedById    String?             @map("finance_reviewed_by_id")
+  financeReviewedAt      DateTime?           @map("finance_reviewed_at")
+  submittedAt            DateTime?           @map("submitted_at")
+  decidedAt              DateTime?           @map("decided_at")
+  decidedById            String?             @map("decided_by_id")
+  creatorId              String              @map("creator_id")
+  createdAt              DateTime            @default(now()) @map("created_at")
+  updatedAt              DateTime            @updatedAt @map("updated_at")
 
-  creator   User         @relation("PurchaseOrderCreator", fields: [creatorId], references: [id], onDelete: Restrict)
-  decidedBy User?        @relation("PurchaseOrderDecider", fields: [decidedById], references: [id], onDelete: SetNull)
-  lineItems POLineItem[]
-  documents PODocument[]
-  auditLogs AuditLog[]
+  creator           User              @relation("PurchaseOrderCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  decidedBy         User?             @relation("PurchaseOrderDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  financeReviewedBy User?             @relation("PurchaseOrderFinanceReviewer", fields: [financeReviewedById], references: [id], onDelete: SetNull)
+  lineItems         POLineItem[]
+  documents         PODocument[]
+  validationRuns    POValidationRun[]
+  approvalSteps     POApprovalStep[]
+  notifications     Notification[]
+  auditLogs         AuditLog[]
 
   @@index([creatorId])
   @@index([decidedById])
+  @@index([financeReviewedById])
   @@index([status])
+  @@index([financeStatus])
   @@index([poDate])
   @@map("purchase_orders")
 }
@@ -133,13 +186,78 @@ model PODocument {
   createdAt        DateTime                 @default(now()) @map("created_at")
   updatedAt        DateTime                 @updatedAt @map("updated_at")
 
-  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
-  uploadedBy    User          @relation("PODocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  purchaseOrder  PurchaseOrder     @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  uploadedBy     User              @relation("PODocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  validationRuns POValidationRun[]
 
   @@index([purchaseOrderId])
   @@index([uploadedById])
   @@index([extractionStatus])
   @@map("po_documents")
+}
+
+model POValidationRun {
+  id                   String           @id @default(cuid())
+  purchaseOrderId      String           @map("purchase_order_id")
+  documentId           String?          @map("document_id")
+  triggeredById        String?          @map("triggered_by_id")
+  triggerType          String           @map("trigger_type")
+  overallStatus        ValidationStatus @map("overall_status")
+  mathStatus           ValidationStatus @map("math_status")
+  reconciliationStatus ValidationStatus @map("reconciliation_status")
+  criticalCount        Int              @default(0) @map("critical_count")
+  warningCount         Int              @default(0) @map("warning_count")
+  report               Json
+  createdAt            DateTime         @default(now()) @map("created_at")
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  document      PODocument?   @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  triggeredBy   User?         @relation("POValidationTrigger", fields: [triggeredById], references: [id], onDelete: SetNull)
+
+  @@index([purchaseOrderId])
+  @@index([overallStatus])
+  @@index([createdAt])
+  @@map("po_validation_runs")
+}
+
+model POApprovalStep {
+  id              String             @id @default(cuid())
+  purchaseOrderId String             @map("purchase_order_id")
+  level           Int
+  requiredRole    RoleName           @map("required_role")
+  status          ApprovalStepStatus @default(PENDING)
+  decidedById     String?            @map("decided_by_id")
+  decidedAt       DateTime?          @map("decided_at")
+  remark          String?
+  createdAt       DateTime           @default(now()) @map("created_at")
+  updatedAt       DateTime           @updatedAt @map("updated_at")
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  decidedBy     User?         @relation("ApprovalStepDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@unique([purchaseOrderId, level])
+  @@index([purchaseOrderId])
+  @@index([status])
+  @@map("po_approval_steps")
+}
+
+model Notification {
+  id              String           @id @default(cuid())
+  userId          String           @map("user_id")
+  purchaseOrderId String?          @map("purchase_order_id")
+  type            NotificationType
+  title           String
+  message         String
+  isRead          Boolean          @default(false) @map("is_read")
+  readAt          DateTime?        @map("read_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purchaseOrder PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+  @@map("notifications")
 }
 
 model AuditLog {
