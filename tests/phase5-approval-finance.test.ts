@@ -1,7 +1,7 @@
 import test, { describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import { PrismaClient } from "@prisma/client";
+import { startTestServer, type TestServerHandle } from "./helpers/test-server";
 import { getRequiredApprovalLevels } from "../src/lib/approval-routing";
 
 describe("Unit: Amount-Based Multi-Level Approval Routing", () => {
@@ -25,11 +25,11 @@ describe("Unit: Amount-Based Multi-Level Approval Routing", () => {
 
 describe("Integration: Multi-Level Approval, Finance Review, Notifications & Audit API", () => {
   const PORT = 3094;
-  const BASE = `http://127.0.0.1:${PORT}`;
+  let BASE = `http://127.0.0.1:${PORT}`;
   const DEV_PASSWORD = process.env.SEED_DEFAULT_PASSWORD || "DevPass@123!";
   const RUN_ID = `P5-${Date.now()}`;
 
-  let server: ChildProcess;
+  let server: TestServerHandle | null = null;
   const prisma = new PrismaClient();
   const createdPOIds: string[] = [];
 
@@ -47,25 +47,12 @@ describe("Integration: Multi-Level Approval, Finance Review, Notifications & Aud
   }
 
   before(async () => {
-    server = spawn(
-      "node",
-      ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(PORT)],
-      { stdio: ["ignore", "pipe", "pipe"] }
-    );
-    const start = Date.now();
-    while (Date.now() - start < 20000) {
-      try {
-        const res = await fetch(`${BASE}/api/health`);
-        if (res.status === 200) break;
-      } catch {
-        // retry
-      }
-      await new Promise((r) => setTimeout(r, 300));
-    }
+    server = await startTestServer(PORT);
+    BASE = server.baseUrl;
   });
 
   after(async () => {
-    server?.kill("SIGTERM");
+    await server?.stop();
     if (createdPOIds.length > 0) {
       await prisma.notification.deleteMany({
         where: { purchaseOrderId: { in: createdPOIds } },

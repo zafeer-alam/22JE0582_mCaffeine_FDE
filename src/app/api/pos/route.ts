@@ -236,7 +236,7 @@ export async function POST(request: NextRequest) {
       });
 
       return po;
-    });
+    }, { maxWait: 10000, timeout: 15000 });
 
     logInfo("api.pos.create", "Purchase order created", {
       poId: created.id,

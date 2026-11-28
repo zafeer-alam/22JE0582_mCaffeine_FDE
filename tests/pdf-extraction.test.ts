@@ -2,8 +2,8 @@ import test, { describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn, type ChildProcess } from "node:child_process";
 import { PrismaClient } from "@prisma/client";
+import { startTestServer, type TestServerHandle } from "./helpers/test-server";
 import {
   buildStoragePath,
   deletePdfFromStorage,
@@ -258,11 +258,11 @@ describe("Extraction Pipeline: Real Sample PDFs (L1 Digital, Garbled Detection &
 
 describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanup & RBAC", () => {
   const PORT = 3096;
-  const BASE = `http://127.0.0.1:${PORT}`;
+  let BASE = `http://127.0.0.1:${PORT}`;
   const DEV_PASSWORD = process.env.SEED_DEFAULT_PASSWORD || "DevPass@123!";
   const RUN_ID = `PDFTEST-${Date.now()}`;
 
-  let server: ChildProcess;
+  let server: TestServerHandle | null = null;
   const prisma = new PrismaClient();
   const createdPOIds: string[] = [];
   const uploadedStoragePaths: string[] = [];
@@ -281,25 +281,12 @@ describe("Integration: PDF Upload, Private Supabase Storage, Signed URLs, Cleanu
   }
 
   before(async () => {
-    server = spawn(
-      "node",
-      ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(PORT)],
-      { stdio: ["ignore", "pipe", "pipe"] }
-    );
-    const start = Date.now();
-    while (Date.now() - start < 20000) {
-      try {
-        const res = await fetch(`${BASE}/api/health`);
-        if (res.status === 200) break;
-      } catch {
-        // retry
-      }
-      await new Promise((r) => setTimeout(r, 300));
-    }
+    server = await startTestServer(PORT);
+    BASE = server.baseUrl;
   });
 
   after(async () => {
-    server?.kill("SIGTERM");
+    await server?.stop();
     for (const sp of uploadedStoragePaths) {
       await deletePdfFromStorage(sp);
     }

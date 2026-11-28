@@ -1,7 +1,7 @@
 import test, { describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import { PrismaClient } from "@prisma/client";
+import { startTestServer, type TestServerHandle } from "./helpers/test-server";
 import {
   runPOValidationAndReconciliation,
   type POValidationInput,
@@ -141,11 +141,11 @@ describe("Unit: Mathematical Validation & PDF-to-PO Reconciliation Engine", () =
 
 describe("Integration: Validation API, Submission Blocking, Manual Correction & Revalidation History", () => {
   const PORT = 3095;
-  const BASE = `http://127.0.0.1:${PORT}`;
+  let BASE = `http://127.0.0.1:${PORT}`;
   const DEV_PASSWORD = process.env.SEED_DEFAULT_PASSWORD || "DevPass@123!";
   const RUN_ID = `RECON-${Date.now()}`;
 
-  let server: ChildProcess;
+  let server: TestServerHandle | null = null;
   const prisma = new PrismaClient();
   const createdPOIds: string[] = [];
 
@@ -163,25 +163,12 @@ describe("Integration: Validation API, Submission Blocking, Manual Correction & 
   }
 
   before(async () => {
-    server = spawn(
-      "node",
-      ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(PORT)],
-      { stdio: ["ignore", "pipe", "pipe"] }
-    );
-    const start = Date.now();
-    while (Date.now() - start < 20000) {
-      try {
-        const res = await fetch(`${BASE}/api/health`);
-        if (res.status === 200) break;
-      } catch {
-        // retry
-      }
-      await new Promise((r) => setTimeout(r, 300));
-    }
+    server = await startTestServer(PORT);
+    BASE = server.baseUrl;
   });
 
   after(async () => {
-    server?.kill("SIGTERM");
+    await server?.stop();
     if (createdPOIds.length > 0) {
       await prisma.auditLog.deleteMany({
         where: { purchaseOrderId: { in: createdPOIds } },
