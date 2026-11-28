@@ -115,12 +115,19 @@ export function serializePO(po: {
   poNumber: string;
   poDate: Date;
   vendorName: string;
+  vendorAddress?: string | null;
+  vendorGstin?: string | null;
+  subtotal?: { toString(): string } | null;
+  taxAmount?: { toString(): string } | null;
+  taxRate?: { toString(): string } | null;
   documentTotal: { toString(): string };
   calculatedTotal: { toString(): string };
   status: PurchaseOrderStatus;
   extractionMethod: string;
   pdfStorageKey: string | null;
   rejectionReason: string | null;
+  lastValidationStatus?: string | null;
+  lastValidatedAt?: Date | null;
   submittedAt: Date | null;
   decidedAt: Date | null;
   decidedById: string | null;
@@ -161,6 +168,18 @@ export function serializePO(po: {
     createdAt: Date;
     uploadedBy: { id: string; name: string; email: string } | null;
   }>;
+  validationRuns?: Array<{
+    id: string;
+    triggerType: string;
+    overallStatus: string;
+    mathStatus: string;
+    reconciliationStatus: string;
+    criticalCount: number;
+    warningCount: number;
+    report: unknown;
+    createdAt: Date;
+    triggeredBy: { id: string; name: string; email: string } | null;
+  }>;
 }) {
   const docTotalNum = Number(po.documentTotal.toString());
   const calcTotalNum = Number(po.calculatedTotal.toString());
@@ -169,6 +188,11 @@ export function serializePO(po: {
     poNumber: po.poNumber,
     poDate: po.poDate.toISOString().slice(0, 10),
     vendorName: po.vendorName,
+    vendorAddress: po.vendorAddress ?? null,
+    vendorGstin: po.vendorGstin ?? null,
+    subtotal: po.subtotal ? Number(po.subtotal.toString()) : null,
+    taxAmount: po.taxAmount ? Number(po.taxAmount.toString()) : null,
+    taxRate: po.taxRate ? Number(po.taxRate.toString()) : null,
     documentTotal: docTotalNum,
     calculatedTotal: calcTotalNum,
     totalsMatch: Math.abs(Math.round(docTotalNum * 100) - Math.round(calcTotalNum * 100)) <= 100,
@@ -176,6 +200,8 @@ export function serializePO(po: {
     extractionMethod: po.extractionMethod,
     pdfStorageKey: po.pdfStorageKey,
     rejectionReason: po.rejectionReason,
+    lastValidationStatus: po.lastValidationStatus ?? null,
+    lastValidatedAt: po.lastValidatedAt ? po.lastValidatedAt.toISOString() : null,
     submittedAt: po.submittedAt ? po.submittedAt.toISOString() : null,
     decidedAt: po.decidedAt ? po.decidedAt.toISOString() : null,
     decidedById: po.decidedById,
@@ -230,6 +256,22 @@ export function serializePO(po: {
             extractionError: doc.extractionError,
             createdAt: doc.createdAt.toISOString(),
             uploadedBy: doc.uploadedBy,
+          })),
+        }
+      : {}),
+    ...(po.validationRuns !== undefined
+      ? {
+          validationRuns: po.validationRuns.map((run) => ({
+            id: run.id,
+            triggerType: run.triggerType,
+            overallStatus: run.overallStatus,
+            mathStatus: run.mathStatus,
+            reconciliationStatus: run.reconciliationStatus,
+            criticalCount: run.criticalCount,
+            warningCount: run.warningCount,
+            report: run.report,
+            createdAt: run.createdAt.toISOString(),
+            triggeredBy: run.triggeredBy,
           })),
         }
       : {}),

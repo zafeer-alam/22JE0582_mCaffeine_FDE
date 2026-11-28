@@ -156,10 +156,31 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { poNumber, poDate, vendorName, documentTotal, lineItems } = parsed.data;
+  const {
+    poNumber,
+    poDate,
+    vendorName,
+    vendorAddress,
+    vendorGstin,
+    subtotal,
+    taxRate,
+    taxAmount,
+    documentTotal,
+    lineItems,
+  } = parsed.data;
   const calc = calculateLineItems(lineItems);
   const documentTotalPaise = toPaise(documentTotal);
   const documentTotalDecimal = paiseToDecimalString(documentTotalPaise);
+  const subtotalDecimal =
+    subtotal !== null && subtotal !== undefined
+      ? paiseToDecimalString(toPaise(subtotal))
+      : null;
+  const taxAmountDecimal =
+    taxAmount !== null && taxAmount !== undefined
+      ? paiseToDecimalString(toPaise(taxAmount))
+      : null;
+  const taxRateDecimal =
+    taxRate !== null && taxRate !== undefined ? taxRate.toFixed(2) : null;
   const ipAddress = getClientIp(request);
 
   try {
@@ -169,6 +190,11 @@ export async function POST(request: NextRequest) {
           poNumber,
           poDate: new Date(`${poDate}T00:00:00.000Z`),
           vendorName,
+          vendorAddress: vendorAddress || null,
+          vendorGstin: vendorGstin || null,
+          subtotal: subtotalDecimal,
+          taxRate: taxRateDecimal,
+          taxAmount: taxAmountDecimal,
           documentTotal: documentTotalDecimal,
           calculatedTotal: calc.calculatedTotalDecimal,
           status: "DRAFT",

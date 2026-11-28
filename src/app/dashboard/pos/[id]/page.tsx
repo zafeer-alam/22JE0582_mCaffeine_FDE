@@ -14,6 +14,10 @@ import {
   PODocumentsPanel,
   type PODocumentItem,
 } from "@/components/PODocumentsPanel";
+import {
+  POValidationPanel,
+  type ValidationRunItem,
+} from "@/components/POValidationPanel";
 import type { StructuredPOExtraction } from "@/lib/po-structured-parser";
 import { formatDisplayDate, formatINR } from "@/lib/po-validation";
 
@@ -30,11 +34,18 @@ interface PODetail {
   poNumber: string;
   poDate: string;
   vendorName: string;
+  vendorAddress?: string | null;
+  vendorGstin?: string | null;
+  subtotal?: number | null;
+  taxRate?: number | null;
+  taxAmount?: number | null;
   documentTotal: number;
   calculatedTotal: number;
   totalsMatch: boolean;
   status: POStatus;
   rejectionReason: string | null;
+  lastValidationStatus?: "PASS" | "WARNING" | "FAIL" | null;
+  lastValidatedAt?: string | null;
   submittedAt: string | null;
   decidedAt: string | null;
   creatorId: string;
@@ -50,6 +61,7 @@ interface PODetail {
     sortOrder: number;
   }>;
   documents?: PODocumentItem[];
+  validationRuns?: ValidationRunItem[];
   auditLogs: AuditEntry[];
 }
 
@@ -69,6 +81,10 @@ function PODetailContent({ user }: { user: SessionUser }) {
   const [poNumber, setPoNumber] = useState("");
   const [poDate, setPoDate] = useState("");
   const [vendorName, setVendorName] = useState("");
+  const [vendorGstin, setVendorGstin] = useState("");
+  const [subtotal, setSubtotal] = useState("");
+  const [taxRate, setTaxRate] = useState("");
+  const [taxAmount, setTaxAmount] = useState("");
   const [documentTotal, setDocumentTotal] = useState("");
   const [lineItems, setLineItems] = useState<EditableLineItem[]>([]);
 
@@ -81,6 +97,10 @@ function PODetailContent({ user }: { user: SessionUser }) {
     setPoNumber(data.poNumber);
     setPoDate(data.poDate);
     setVendorName(data.vendorName);
+    setVendorGstin(data.vendorGstin ?? "");
+    setSubtotal(data.subtotal !== null && data.subtotal !== undefined ? data.subtotal.toFixed(2) : "");
+    setTaxRate(data.taxRate !== null && data.taxRate !== undefined ? String(data.taxRate) : "");
+    setTaxAmount(data.taxAmount !== null && data.taxAmount !== undefined ? data.taxAmount.toFixed(2) : "");
     setDocumentTotal(data.documentTotal.toFixed(2));
     setLineItems(
       data.lineItems.map((li) => ({
@@ -171,6 +191,10 @@ function PODetailContent({ user }: { user: SessionUser }) {
           poNumber: poNumber.trim(),
           poDate,
           vendorName: vendorName.trim(),
+          vendorGstin: vendorGstin.trim() || null,
+          subtotal: subtotal.trim() !== "" ? Number(subtotal) : null,
+          taxRate: taxRate.trim() !== "" ? Number(taxRate) : null,
+          taxAmount: taxAmount.trim() !== "" ? Number(taxAmount) : null,
           documentTotal: Number(documentTotal),
           lineItems: lineItems.map((r) => ({
             sku: r.sku.trim() || undefined,
@@ -432,6 +456,69 @@ function PODetailContent({ user }: { user: SessionUser }) {
           </div>
 
           <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Vendor GSTIN (Optional)
+            </label>
+            <input
+              type="text"
+              disabled={!canEdit}
+              value={vendorGstin}
+              onChange={(e) => setVendorGstin(e.target.value)}
+              placeholder="27AAKCP1234F1Z5"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Subtotal (₹)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                disabled={!canEdit}
+                value={subtotal}
+                onChange={(e) => setSubtotal(e.target.value)}
+                placeholder="Auto"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                GST (%)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="100"
+                disabled={!canEdit}
+                value={taxRate}
+                onChange={(e) => setTaxRate(e.target.value)}
+                placeholder="18"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Tax (₹)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                disabled={!canEdit}
+                value={taxAmount}
+                onChange={(e) => setTaxAmount(e.target.value)}
+                placeholder="0.00"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
+              />
+            </div>
+          </div>
+
+          <div>
             <div className="flex items-center justify-between">
               <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
                 Document Total (₹)
@@ -479,6 +566,13 @@ function PODetailContent({ user }: { user: SessionUser }) {
         )}
       </form>
 
+      {/* Mathematical Validation & PDF Reconciliation Dashboard */}
+      <POValidationPanel
+        purchaseOrderId={po.id}
+        validationRuns={po.validationRuns ?? []}
+        onValidated={loadPO}
+      />
+
       {/* PDF Documents & Extraction */}
       <PODocumentsPanel
         purchaseOrderId={po.id}
@@ -489,6 +583,9 @@ function PODetailContent({ user }: { user: SessionUser }) {
           if (sd.poNumber.value) setPoNumber(sd.poNumber.value);
           if (sd.poDate.value) setPoDate(sd.poDate.value);
           if (sd.vendorName.value) setVendorName(sd.vendorName.value);
+          if (sd.gstin.value) setVendorGstin(sd.gstin.value);
+          if (sd.subtotal.value !== null) setSubtotal(sd.subtotal.value.toFixed(2));
+          if (sd.taxAmount.value !== null) setTaxAmount(sd.taxAmount.value.toFixed(2));
           if (sd.grandTotal.value !== null) {
             setDocumentTotal(sd.grandTotal.value.toFixed(2));
           }

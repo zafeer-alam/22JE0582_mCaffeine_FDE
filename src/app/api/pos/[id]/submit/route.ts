@@ -1,13 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getClientIp } from "@/lib/auth";
 import { requirePermission } from "@/lib/rbac";
-import {
-  toPaise,
-  totalsMatchWithinTolerance,
-} from "@/lib/po-validation";
 import { serializePO } from "@/lib/po-auth";
-import { logError, logInfo } from "@/lib/logger";
+import { runPOValidationAndReconciliation } from "@/lib/po-reconciliation";
+import { logError, logInfo, logWarn } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +25,15 @@ export async function POST(request: NextRequest, context: RouteContext) {
       where: { id },
       include: {
         lineItems: { orderBy: { sortOrder: "asc" } },
+        documents: {
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          select: {
+            id: true,
+            extractionStatus: true,
+            structuredData: true,
+          },
+        },
       },
     });
 
@@ -60,29 +67,85 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    // Re-verify server-side mathematical integrity before submission
-    let recomputedPaise = 0;
-    for (const item of existing.lineItems) {
-      const unitPaise = toPaise(item.unitPrice.toString());
-      const expectedLinePaise = item.quantity * unitPaise;
-      const storedLinePaise = toPaise(item.totalAmount.toString());
-      if (Math.abs(expectedLinePaise - storedLinePaise) > 100) {
-        return NextResponse.json(
-          {
-            error: `Line item math mismatch on "${item.description}". Please review and save before submitting.`,
-          },
-          { status: 422 }
-        );
-      }
-      recomputedPaise += storedLinePaise;
-    }
+    // Run full server-side mathematical validation & PDF reconciliation before submission
+    const latestDoc = existing.documents[0] ?? null;
+    const report = runPOValidationAndReconciliation(
+      {
+        poNumber: existing.poNumber,
+        poDate: existing.poDate.toISOString().slice(0, 10),
+        vendorName: existing.vendorName,
+        vendorAddress: existing.vendorAddress,
+        vendorGstin: existing.vendorGstin,
+        subtotal: existing.subtotal ? Number(existing.subtotal.toString()) : null,
+        taxAmount: existing.taxAmount ? Number(existing.taxAmount.toString()) : null,
+        taxRate: existing.taxRate ? Number(existing.taxRate.toString()) : null,
+        documentTotal: Number(existing.documentTotal.toString()),
+        lineItems: existing.lineItems.map((li) => ({
+          sku: li.sku,
+          description: li.description,
+          quantity: li.quantity,
+          unitPrice: Number(li.unitPrice.toString()),
+          totalAmount: Number(li.totalAmount.toString()),
+        })),
+      },
+      latestDoc
+    );
 
-    const docTotalPaise = toPaise(existing.documentTotal.toString());
-    if (!totalsMatchWithinTolerance(docTotalPaise, recomputedPaise)) {
+    if (report.overallStatus === "FAIL") {
+      await prisma.$transaction(async (tx) => {
+        const failedRun = await tx.pOValidationRun.create({
+          data: {
+            purchaseOrderId: id,
+            documentId: latestDoc?.id ?? null,
+            triggeredById: auth.user.id,
+            triggerType: "ON_SUBMIT",
+            overallStatus: report.overallStatus,
+            mathStatus: report.mathStatus,
+            reconciliationStatus: report.reconciliationStatus,
+            criticalCount: report.criticalCount,
+            warningCount: report.warningCount,
+            report: report as unknown as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.purchaseOrder.update({
+          where: { id },
+          data: {
+            lastValidationStatus: "FAIL",
+            lastValidatedAt: new Date(),
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            userId: auth.user.id,
+            purchaseOrderId: id,
+            action: "PO_VALIDATION_FAILED",
+            entityType: "POValidationRun",
+            entityId: failedRun.id,
+            metadata: {
+              poNumber: existing.poNumber,
+              criticalCount: report.criticalCount,
+              warningCount: report.warningCount,
+              discrepancyCodes: report.discrepancies.map((d) => d.code),
+            },
+            ipAddress,
+          },
+        });
+      });
+
+      const firstCritical = report.discrepancies.find((d) => d.severity === "FAIL");
+      logWarn("api.pos.submit", "Submission blocked by critical validation failure", {
+        poId: id,
+        criticalCount: report.criticalCount,
+      });
+
       return NextResponse.json(
         {
           error:
-            "Document total does not match the sum of line items (within ₹1.00 tolerance). Please fix the totals before submitting.",
+            firstCritical?.message ||
+            "Submission blocked due to critical mathematical or PDF reconciliation errors.",
+          validationReport: report,
         },
         { status: 422 }
       );
@@ -90,66 +153,109 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const previousStatus = existing.status;
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const result = await tx.purchaseOrder.updateMany({
-        where: {
-          id,
-          status: { in: ["DRAFT", "REJECTED"] },
-        },
-        data: {
-          status: "SUBMITTED",
-          submittedAt: new Date(),
-          rejectionReason: null,
-        },
-      });
-
-      if (result.count === 0) {
-        return null;
-      }
-
-      await tx.auditLog.create({
-        data: {
-          userId: auth.user.id,
-          purchaseOrderId: id,
-          action: "PO_SUBMITTED",
-          entityType: "PurchaseOrder",
-          entityId: id,
-          metadata: {
-            poNumber: existing.poNumber,
-            previousStatus,
-            newStatus: "SUBMITTED",
+    const didSubmit = await prisma.$transaction(
+      async (tx) => {
+        const result = await tx.purchaseOrder.updateMany({
+          where: {
+            id,
+            status: { in: ["DRAFT", "REJECTED"] },
           },
-          ipAddress,
-        },
-      });
+          data: {
+            status: "SUBMITTED",
+            submittedAt: new Date(),
+            rejectionReason: null,
+            lastValidationStatus: report.overallStatus,
+            lastValidatedAt: new Date(),
+          },
+        });
 
-      return tx.purchaseOrder.findUnique({
-        where: { id },
-        include: {
-          creator: { select: { id: true, name: true, email: true } },
-          decidedBy: { select: { id: true, name: true, email: true } },
-          lineItems: { orderBy: { sortOrder: "asc" } },
-          auditLogs: {
-            orderBy: { createdAt: "asc" },
-            include: {
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  role: { select: { name: true } },
-                },
+        if (result.count === 0) {
+          return false;
+        }
+
+        await tx.pOValidationRun.create({
+          data: {
+            purchaseOrderId: id,
+            documentId: latestDoc?.id ?? null,
+            triggeredById: auth.user.id,
+            triggerType: "ON_SUBMIT",
+            overallStatus: report.overallStatus,
+            mathStatus: report.mathStatus,
+            reconciliationStatus: report.reconciliationStatus,
+            criticalCount: report.criticalCount,
+            warningCount: report.warningCount,
+            report: report as unknown as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            userId: auth.user.id,
+            purchaseOrderId: id,
+            action: "PO_SUBMITTED",
+            entityType: "PurchaseOrder",
+            entityId: id,
+            metadata: {
+              poNumber: existing.poNumber,
+              previousStatus,
+              newStatus: "SUBMITTED",
+              validationStatus: report.overallStatus,
+            },
+            ipAddress,
+          },
+        });
+
+        return true;
+      },
+      { maxWait: 10000, timeout: 15000 }
+    );
+
+    if (!didSubmit) {
+      return NextResponse.json(
+        { error: "Purchase Order state was already changed by another request." },
+        { status: 409 }
+      );
+    }
+
+    const updated = await prisma.purchaseOrder.findUnique({
+      where: { id },
+      include: {
+        creator: { select: { id: true, name: true, email: true } },
+        decidedBy: { select: { id: true, name: true, email: true } },
+        lineItems: { orderBy: { sortOrder: "asc" } },
+        documents: {
+          orderBy: { createdAt: "desc" },
+          include: {
+            uploadedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        validationRuns: {
+          orderBy: { createdAt: "desc" },
+          take: 10,
+          include: {
+            triggeredBy: { select: { id: true, name: true, email: true } },
+          },
+        },
+        auditLogs: {
+          orderBy: { createdAt: "asc" },
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                role: { select: { name: true } },
               },
             },
           },
         },
-      });
+      },
     });
 
     if (!updated) {
       return NextResponse.json(
-        { error: "Purchase Order state was already changed by another request." },
-        { status: 409 }
+        { error: "Purchase Order not found." },
+        { status: 404 }
       );
     }
 
@@ -157,10 +263,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
       poId: id,
       poNumber: existing.poNumber,
       userId: auth.user.id,
+      validationStatus: report.overallStatus,
     });
 
     return NextResponse.json(
-      { purchaseOrder: serializePO(updated) },
+      { purchaseOrder: serializePO(updated), validationReport: report },
       { status: 200 }
     );
   } catch (err) {

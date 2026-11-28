@@ -121,6 +121,31 @@ export const createPOSchema = z.object({
     .trim()
     .min(2, "Vendor name is required.")
     .max(200, "Vendor name is too long."),
+  vendorAddress: z.string().trim().max(500).optional().nullable(),
+  vendorGstin: z
+    .string()
+    .trim()
+    .max(20)
+    .optional()
+    .nullable(),
+  subtotal: z
+    .number({ error: "Subtotal must be a number." })
+    .nonnegative("Subtotal cannot be negative.")
+    .max(9_999_999_999.99)
+    .optional()
+    .nullable(),
+  taxRate: z
+    .number({ error: "Tax rate must be a number." })
+    .min(0, "Tax rate cannot be negative.")
+    .max(100, "Tax rate cannot exceed 100%.")
+    .optional()
+    .nullable(),
+  taxAmount: z
+    .number({ error: "Tax amount must be a number." })
+    .min(0, "Tax amount cannot be negative.")
+    .max(9_999_999_999.99)
+    .optional()
+    .nullable(),
   documentTotal: z
     .number({ error: "Document total must be a number." })
     .positive("Document total must be greater than 0.")
