@@ -34,3 +34,6 @@ next-env.d.ts
 # Assignment briefs & local sample PDFs (keep excluded from public repo)
 SWD_Assignment.pdf
 FDE_Assignment/
+
+# OCR runtime language cache
+*.traineddata

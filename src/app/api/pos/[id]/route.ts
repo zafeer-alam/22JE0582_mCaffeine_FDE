@@ -36,6 +36,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
         creator: { select: { id: true, name: true, email: true } },
         decidedBy: { select: { id: true, name: true, email: true } },
         lineItems: { orderBy: { sortOrder: "asc" } },
+        documents: {
+          orderBy: { createdAt: "desc" },
+          include: {
+            uploadedBy: { select: { id: true, name: true, email: true } },
+          },
+        },
         auditLogs: {
           orderBy: { createdAt: "asc" },
           include: {

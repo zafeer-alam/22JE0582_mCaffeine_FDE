@@ -27,6 +27,14 @@ enum ExtractionMethod {
   OCR
 }
 
+enum DocumentExtractionStatus {
+  PENDING
+  COMPLETED
+  PARTIAL
+  UNREADABLE
+  FAILED
+}
+
 model Role {
   id          String   @id @default(cuid())
   name        RoleName @unique
@@ -52,6 +60,7 @@ model User {
   role                  Role            @relation(fields: [roleId], references: [id], onDelete: Restrict)
   purchaseOrders        PurchaseOrder[] @relation("PurchaseOrderCreator")
   decidedPurchaseOrders PurchaseOrder[] @relation("PurchaseOrderDecider")
+  uploadedDocuments     PODocument[]    @relation("PODocumentUploader")
   auditLogs             AuditLog[]
 
   @@index([roleId])
@@ -79,6 +88,7 @@ model PurchaseOrder {
   creator   User         @relation("PurchaseOrderCreator", fields: [creatorId], references: [id], onDelete: Restrict)
   decidedBy User?        @relation("PurchaseOrderDecider", fields: [decidedById], references: [id], onDelete: SetNull)
   lineItems POLineItem[]
+  documents PODocument[]
   auditLogs AuditLog[]
 
   @@index([creatorId])
@@ -104,6 +114,32 @@ model POLineItem {
 
   @@index([purchaseOrderId])
   @@map("po_line_items")
+}
+
+model PODocument {
+  id               String                   @id @default(cuid())
+  purchaseOrderId  String                   @map("purchase_order_id")
+  originalFilename String                   @map("original_filename")
+  storagePath      String                   @unique @map("storage_path")
+  mimeType         String                   @map("mime_type")
+  fileSize         Int                      @map("file_size")
+  extractionStatus DocumentExtractionStatus @default(PENDING) @map("extraction_status")
+  extractionMethod ExtractionMethod         @default(MANUAL) @map("extraction_method")
+  extractedText    String?                  @db.Text @map("extracted_text")
+  pageTexts        Json?                    @map("page_texts")
+  structuredData   Json?                    @map("structured_data")
+  extractionError  String?                  @map("extraction_error")
+  uploadedById     String                   @map("uploaded_by_id")
+  createdAt        DateTime                 @default(now()) @map("created_at")
+  updatedAt        DateTime                 @updatedAt @map("updated_at")
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  uploadedBy    User          @relation("PODocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([purchaseOrderId])
+  @@index([uploadedById])
+  @@index([extractionStatus])
+  @@map("po_documents")
 }
 
 model AuditLog {

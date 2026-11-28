@@ -10,6 +10,11 @@ import {
   LineItemEditor,
   type EditableLineItem,
 } from "@/components/LineItemEditor";
+import {
+  PODocumentsPanel,
+  type PODocumentItem,
+} from "@/components/PODocumentsPanel";
+import type { StructuredPOExtraction } from "@/lib/po-structured-parser";
 import { formatDisplayDate, formatINR } from "@/lib/po-validation";
 
 interface AuditEntry {
@@ -44,6 +49,7 @@ interface PODetail {
     totalAmount: number;
     sortOrder: number;
   }>;
+  documents?: PODocumentItem[];
   auditLogs: AuditEntry[];
 }
 
@@ -472,6 +478,35 @@ function PODetailContent({ user }: { user: SessionUser }) {
           </div>
         )}
       </form>
+
+      {/* PDF Documents & Extraction */}
+      <PODocumentsPanel
+        purchaseOrderId={po.id}
+        documents={po.documents ?? []}
+        canEdit={canEdit}
+        onDocumentsChanged={loadPO}
+        onApplyExtracted={(sd: StructuredPOExtraction) => {
+          if (sd.poNumber.value) setPoNumber(sd.poNumber.value);
+          if (sd.poDate.value) setPoDate(sd.poDate.value);
+          if (sd.vendorName.value) setVendorName(sd.vendorName.value);
+          if (sd.grandTotal.value !== null) {
+            setDocumentTotal(sd.grandTotal.value.toFixed(2));
+          }
+          if (sd.lineItems.length > 0) {
+            setLineItems(
+              sd.lineItems.map((li) => ({
+                sku: li.sku ?? "",
+                description: li.description,
+                quantity: String(li.quantity),
+                unitPrice: li.unitPrice.toFixed(2),
+              }))
+            );
+          }
+          setActionSuccess(
+            "Applied extracted values to the form. Please review and click Save Changes."
+          );
+        }}
+      />
 
       {/* Audit & Approval History */}
       <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
