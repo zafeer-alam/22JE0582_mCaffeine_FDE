@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { DashboardShell, type SessionUser } from "@/components/DashboardShell";
+import { DashboardShell, type SessionUser, type UserRole } from "@/components/DashboardShell";
 import { StatusBadge, type POStatus } from "@/components/StatusBadge";
 import type { POAnalyticsReport } from "@/lib/analytics";
 import { formatDisplayDate, formatINR } from "@/lib/po-validation";
@@ -14,46 +14,49 @@ interface POListItem {
   vendorName: string;
   documentTotal: number;
   status: POStatus;
-  requiredApprovalLevels: number;
-  currentApprovalLevel: number;
-  financeStatus: string;
   creatorId: string;
 }
 
 const ROLE_HEADLINES: Record<
-  SessionUser["role"],
+  UserRole,
   { title: string; subtitle: string; queueTitle: string }
 > = {
-  ADMIN: {
-    title: "Admin Command Center",
+  CREATOR: {
+    title: "Creator Workspace",
     subtitle:
-      "Organization-wide spend analytics, high-value L2 approvals, and immutable audit oversight.",
-    queueTitle: "Recent & Actionable Purchase Orders",
+      "Create Purchase Orders, extract PDFs, fix validation discrepancies, and submit for approval.",
+    queueTitle: "Your Purchase Orders",
   },
   PROCUREMENT: {
-    title: "Procurement Workspace",
+    title: "Creator Workspace",
     subtitle:
-      "Track your drafts, PDF reconciliations, approval turnaround, and vendor orders.",
-    queueTitle: "Your Recent Purchase Orders",
+      "Create Purchase Orders, extract PDFs, fix validation discrepancies, and submit for approval.",
+    queueTitle: "Your Purchase Orders",
   },
   APPROVER: {
     title: "Approver Queue",
     subtitle:
-      "Review submitted Purchase Orders awaiting Level 1 approval with overdue alerts.",
+      "Review submitted Purchase Orders from all creators and approve or reject with a reason.",
     queueTitle: "Purchase Orders Awaiting Your Decision",
   },
-  FINANCE: {
-    title: "Finance & GST Review Desk",
+  CREATOR_APPROVER: {
+    title: "Operations Lead Workspace (Creator + Approver)",
     subtitle:
-      "Monitor GST verification rates, vendor spend, and pending financial reviews.",
-    queueTitle: "Purchase Orders for Finance & GST Review",
+      "Raise your own Purchase Orders and approve or reject POs submitted by other creators.",
+    queueTitle: "Actionable & Recent Purchase Orders",
   },
-};
-
-const FINANCE_BADGE: Record<string, string> = {
-  VERIFIED: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  REJECTED: "bg-rose-50 text-rose-800 border-rose-200",
-  PENDING: "bg-amber-50 text-amber-800 border-amber-200",
+  ADMIN: {
+    title: "Admin Oversight Console",
+    subtitle:
+      "Organization-wide spend analytics, workflow visibility, and immutable audit trail oversight.",
+    queueTitle: "Recent Purchase Orders Across Organization",
+  },
+  FINANCE: {
+    title: "Financial Oversight & Audit Desk",
+    subtitle:
+      "Read-only analytics, vendor spend reporting, and audit trail visibility.",
+    queueTitle: "Recent Purchase Orders",
+  },
 };
 
 function OverviewContent({ user }: { user: SessionUser }) {
@@ -108,15 +111,11 @@ function OverviewContent({ user }: { user: SessionUser }) {
   const headline = ROLE_HEADLINES[user.role];
 
   const roleFilteredItems =
-    user.role === "FINANCE"
+    user.role === "APPROVER"
       ? items.filter(
-          (po) => po.financeStatus === "PENDING" || po.status === "SUBMITTED"
+          (po) => po.status === "SUBMITTED" && po.creatorId !== user.id
         )
-      : user.role === "APPROVER"
-        ? items.filter(
-            (po) => po.status === "SUBMITTED" && po.creatorId !== user.id
-          )
-        : items;
+      : items;
 
   const displayItems = roleFilteredItems.length > 0 ? roleFilteredItems : items;
   const s = analytics?.summary;
@@ -129,6 +128,12 @@ function OverviewContent({ user }: { user: SessionUser }) {
     ...(analytics?.vendorSpending.map((v) => v.totalValue) ?? [1])
   );
 
+  const decidedTotal = (s?.approved ?? 0) + (s?.rejected ?? 0);
+  const approvalRatePercent =
+    decidedTotal > 0
+      ? Math.round(((s?.approved ?? 0) / decidedTotal) * 100)
+      : 0;
+
   const kpiCards = [
     {
       label: "Total POs",
@@ -140,30 +145,30 @@ function OverviewContent({ user }: { user: SessionUser }) {
     {
       label: "Drafts",
       value: String(s?.draft ?? 0),
-      sub: "In preparation",
+      sub: "Editable by creator",
       accent: "border-t-slate-400",
       tone: "text-slate-800",
     },
     {
       label: "Pending Approval",
       value: String(s?.submitted ?? 0),
-      sub: s ? `L1: ${s.pendingL1} • L2: ${s.pendingL2}` : "Awaiting sign-off",
+      sub: "Awaiting approver decision",
       accent: "border-t-[#D97706]",
       tone: "text-[#B45309]",
     },
     {
-      label: "Pending Finance",
-      value: String(s?.pendingFinance ?? 0),
-      sub: "GST & finance check",
-      accent: "border-t-[#3B82F6]",
-      tone: "text-[#1E40AF]",
+      label: "Approved",
+      value: String(s?.approved ?? 0),
+      sub: "Final & locked",
+      accent: "border-t-emerald-600",
+      tone: "text-emerald-800",
     },
     {
       label: "Approved Value",
       value: formatINR(s?.totalApprovedValue ?? 0),
       sub: "Cleared spend",
-      accent: "border-t-emerald-600",
-      tone: "text-emerald-800",
+      accent: "border-t-[#3B82F6]",
+      tone: "text-[#1E40AF]",
     },
     {
       label: "Avg Turnaround",
@@ -291,8 +296,7 @@ function OverviewContent({ user }: { user: SessionUser }) {
                 >
                   <span className="font-semibold">{o.poNumber}</span>
                   <span className="text-[10px] text-rose-700">
-                    {o.hoursWaiting}h • L{o.currentApprovalLevel}/
-                    {o.requiredApprovalLevels}
+                    {o.hoursWaiting}h waiting
                   </span>
                 </Link>
               </li>
@@ -323,7 +327,7 @@ function OverviewContent({ user }: { user: SessionUser }) {
         ))}
       </div>
 
-      {/* Analytics Row: Monthly Trends, Vendor Spend, Finance Verification */}
+      {/* Analytics Row: Monthly Trends, Vendor Spend, Approval Summary */}
       {analytics && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Monthly PO Trends */}
@@ -442,54 +446,54 @@ function OverviewContent({ user }: { user: SessionUser }) {
             )}
           </div>
 
-          {/* Finance Verification Statistics */}
+          {/* Approval Workflow Breakdown */}
           <div className="rounded-xl border border-[#DBEAFE] bg-white p-5 shadow-xs">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-[#1E3A8A]">
-                Finance Verification Stats
+                Approval Status Breakdown
               </h2>
               <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1E40AF]">
-                {analytics.financeStats.verificationRatePercent}% cleared
+                {approvalRatePercent}% approved
               </span>
             </div>
             <dl className="mt-4 grid grid-cols-2 gap-3 text-xs">
-              <div className="rounded-lg border border-emerald-100 bg-emerald-50/70 p-3">
-                <dt className="font-medium text-emerald-800">Verified</dt>
-                <dd className="mt-1 font-mono text-xl font-bold text-emerald-900 tabular-nums">
-                  {analytics.financeStats.verified}
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <dt className="font-medium text-slate-600">Draft</dt>
+                <dd className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
+                  {s?.draft ?? 0}
                 </dd>
               </div>
               <div className="rounded-lg border border-amber-100 bg-amber-50/70 p-3">
-                <dt className="font-medium text-amber-800">Pending</dt>
+                <dt className="font-medium text-amber-800">Submitted</dt>
                 <dd className="mt-1 font-mono text-xl font-bold text-amber-900 tabular-nums">
-                  {analytics.financeStats.pending}
+                  {s?.submitted ?? 0}
+                </dd>
+              </div>
+              <div className="rounded-lg border border-emerald-100 bg-emerald-50/70 p-3">
+                <dt className="font-medium text-emerald-800">Approved</dt>
+                <dd className="mt-1 font-mono text-xl font-bold text-emerald-900 tabular-nums">
+                  {s?.approved ?? 0}
                 </dd>
               </div>
               <div className="rounded-lg border border-rose-100 bg-rose-50/70 p-3">
                 <dt className="font-medium text-rose-800">Rejected</dt>
                 <dd className="mt-1 font-mono text-xl font-bold text-rose-900 tabular-nums">
-                  {analytics.financeStats.rejected}
-                </dd>
-              </div>
-              <div className="rounded-lg border border-[#DBEAFE] bg-[#EFF6FF]/60 p-3">
-                <dt className="font-medium text-[#1E40AF]">GST Verified</dt>
-                <dd className="mt-1 font-mono text-xl font-bold text-[#1E3A8A] tabular-nums">
-                  {analytics.financeStats.gstVerifiedCount}
+                  {s?.rejected ?? 0}
                 </dd>
               </div>
             </dl>
             <div className="mt-4 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-slate-600">
-                <span>Verification clearance rate</span>
+                <span>Approval rate (decided POs)</span>
                 <strong className="font-mono text-[#1E3A8A]">
-                  {analytics.financeStats.verificationRatePercent}%
+                  {approvalRatePercent}%
                 </strong>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-[#E9EEF6]">
                 <div
                   className="h-full rounded-full bg-emerald-600"
                   style={{
-                    width: `${Math.min(100, analytics.financeStats.verificationRatePercent)}%`,
+                    width: `${Math.min(100, approvalRatePercent)}%`,
                   }}
                 />
               </div>
@@ -544,18 +548,13 @@ function OverviewContent({ user }: { user: SessionUser }) {
                   <th className="px-5 py-3">Vendor</th>
                   <th className="px-5 py-3">Date</th>
                   <th className="px-5 py-3 text-right">Total</th>
-                  <th className="px-5 py-3">Approval</th>
-                  <th className="px-5 py-3">Finance</th>
                   <th className="px-5 py-3">Status</th>
                   <th className="px-5 py-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {displayItems.slice(0, 8).map((po) => (
-                  <tr
-                    key={po.id}
-                    className="hover:bg-[#EFF6FF]/50"
-                  >
+                  <tr key={po.id} className="hover:bg-[#EFF6FF]/50">
                     <td className="whitespace-nowrap px-5 py-3 font-mono text-xs font-semibold text-[#1E3A8A]">
                       {po.poNumber}
                     </td>
@@ -567,21 +566,6 @@ function OverviewContent({ user }: { user: SessionUser }) {
                     </td>
                     <td className="whitespace-nowrap px-5 py-3 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
                       {formatINR(po.documentTotal)}
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-600">
-                      {po.status === "SUBMITTED"
-                        ? `L${po.currentApprovalLevel || 1}/${po.requiredApprovalLevels || 1}`
-                        : `L${po.requiredApprovalLevels || 1}`}
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-3">
-                      <span
-                        className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                          FINANCE_BADGE[po.financeStatus] ??
-                          "border-slate-200 bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        {po.financeStatus}
-                      </span>
                     </td>
                     <td className="whitespace-nowrap px-5 py-3">
                       <StatusBadge status={po.status} />

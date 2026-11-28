@@ -8,7 +8,11 @@ import {
   type AnalyticsPORecord,
 } from "../src/lib/analytics";
 import { checkRateLimit, resetRateLimiterForTests } from "../src/lib/rate-limit";
-import { startTestServer, type TestServerHandle } from "./helpers/test-server";
+import {
+  getTestUserPassword,
+  startTestServer,
+  type TestServerHandle,
+} from "./helpers/test-server";
 
 describe("Unit: Analytics Calculations, CSV Sanitization & Rate Limiter", () => {
   test("computes counts, spend, monthly trends, vendor spend, turnaround, finance stats, and overdue POs", () => {
@@ -139,7 +143,7 @@ describe("Unit: Analytics Calculations, CSV Sanitization & Rate Limiter", () => 
 describe("Integration: Role-Scoped Analytics, CSV/JSON Export Authorization & Security Headers", () => {
   const PORT = 3092;
   let BASE = `http://127.0.0.1:${PORT}`;
-  const DEV_PASSWORD = process.env.SEED_DEFAULT_PASSWORD || "DevPass@123!";
+  const DEV_PASSWORD = getTestUserPassword();
   const RUN_ID = `P6-${Date.now()}`;
 
   let server: TestServerHandle | null = null;
@@ -191,85 +195,85 @@ describe("Integration: Role-Scoped Analytics, CSV/JSON Export Authorization & Se
     assert.equal(homeRes.headers.get("x-frame-options"), "SAMEORIGIN");
 
     const adminCookie = await loginAs("admin@mcaffeine.local");
-    const procCookie = await loginAs("procurement@mcaffeine.local");
-    const financeCookie = await loginAs("finance@mcaffeine.local");
+    const creator1Cookie = await loginAs("creator1@mcaffeine.local");
+    const creator2Cookie = await loginAs("creator2@mcaffeine.local");
 
-    // 2. Create one PO as Procurement and one PO as Admin
-    const procPoRes = await fetch(`${BASE}/api/pos`, {
+    // 2. Create one PO as Creator1 and one PO as Creator2
+    const po1Res = await fetch(`${BASE}/api/pos`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: procCookie },
+      headers: { "Content-Type": "application/json", Cookie: creator1Cookie },
       body: JSON.stringify({
-        poNumber: `${RUN_ID}-PROC`,
+        poNumber: `${RUN_ID}-C1`,
         poDate: "2026-11-20",
-        vendorName: "Proc Unique Vendor",
+        vendorName: "Creator1 Unique Vendor",
         documentTotal: 15000,
         lineItems: [{ sku: "P6-1", description: "Cartons", quantity: 100, unitPrice: 150 }],
       }),
     });
-    assert.equal(procPoRes.status, 201);
-    const procPo = ((await procPoRes.json()) as { purchaseOrder: { id: string } }).purchaseOrder;
-    createdPOIds.push(procPo.id);
+    assert.equal(po1Res.status, 201);
+    const po1 = ((await po1Res.json()) as { purchaseOrder: { id: string } }).purchaseOrder;
+    createdPOIds.push(po1.id);
 
-    const adminPoRes = await fetch(`${BASE}/api/pos`, {
+    const po2Res = await fetch(`${BASE}/api/pos`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: adminCookie },
+      headers: { "Content-Type": "application/json", Cookie: creator2Cookie },
       body: JSON.stringify({
-        poNumber: `${RUN_ID}-ADMIN`,
+        poNumber: `${RUN_ID}-C2`,
         poDate: "2026-11-25",
-        vendorName: "Admin Secret Vendor",
+        vendorName: "Creator2 Secret Vendor",
         documentTotal: 45000,
         lineItems: [{ sku: "P6-2", description: "Glass Jars", quantity: 300, unitPrice: 150 }],
       }),
     });
-    assert.equal(adminPoRes.status, 201);
-    const adminPo = ((await adminPoRes.json()) as { purchaseOrder: { id: string } }).purchaseOrder;
-    createdPOIds.push(adminPo.id);
+    assert.equal(po2Res.status, 201);
+    const po2 = ((await po2Res.json()) as { purchaseOrder: { id: string } }).purchaseOrder;
+    createdPOIds.push(po2.id);
 
-    // 3. Procurement CSV export must include ONLY their own PO (IDOR-safe: Admin's PO excluded)
-    const procCsvRes = await fetch(
+    // 3. Creator1 CSV export must include ONLY their own PO (IDOR-safe: Creator2's PO excluded)
+    const c1CsvRes = await fetch(
       `${BASE}/api/pos/export?format=csv&fromDate=2026-11-19&toDate=2026-11-26`,
-      { headers: { Cookie: procCookie } }
+      { headers: { Cookie: creator1Cookie } }
     );
-    assert.equal(procCsvRes.status, 200);
-    assert.ok((procCsvRes.headers.get("content-type") || "").includes("text/csv"));
-    assert.ok((procCsvRes.headers.get("content-disposition") || "").includes("attachment"));
-    const procCsvText = await procCsvRes.text();
-    assert.ok(procCsvText.includes(`${RUN_ID}-PROC`));
-    assert.ok(!procCsvText.includes(`${RUN_ID}-ADMIN`), "Procurement must NOT export Admin's PO");
+    assert.equal(c1CsvRes.status, 200);
+    assert.ok((c1CsvRes.headers.get("content-type") || "").includes("text/csv"));
+    assert.ok((c1CsvRes.headers.get("content-disposition") || "").includes("attachment"));
+    const c1CsvText = await c1CsvRes.text();
+    assert.ok(c1CsvText.includes(`${RUN_ID}-C1`));
+    assert.ok(!c1CsvText.includes(`${RUN_ID}-C2`), "Creator1 must NOT export Creator2's PO");
 
-    // 4. Finance CSV export sees both POs and honors date filtering
-    const finCsvRes = await fetch(
+    // 4. Admin CSV export sees both POs and honors date filtering
+    const adminCsvRes = await fetch(
       `${BASE}/api/pos/export?format=csv&fromDate=2026-11-24&toDate=2026-11-26`,
-      { headers: { Cookie: financeCookie } }
+      { headers: { Cookie: adminCookie } }
     );
-    assert.equal(finCsvRes.status, 200);
-    const finCsvText = await finCsvRes.text();
-    assert.ok(finCsvText.includes(`${RUN_ID}-ADMIN`));
-    assert.ok(!finCsvText.includes(`${RUN_ID}-PROC`), "Date filter must exclude 2026-11-20 PO");
+    assert.equal(adminCsvRes.status, 200);
+    const adminCsvText = await adminCsvRes.text();
+    assert.ok(adminCsvText.includes(`${RUN_ID}-C2`));
+    assert.ok(!adminCsvText.includes(`${RUN_ID}-C1`), "Date filter must exclude 2026-11-20 PO");
 
     // 5. JSON report export
     const jsonExpRes = await fetch(
-      `${BASE}/api/pos/export?format=json&status=DRAFT&vendor=Admin%20Secret`,
+      `${BASE}/api/pos/export?format=json&status=DRAFT&vendor=Creator2%20Secret`,
       { headers: { Cookie: adminCookie } }
     );
     assert.equal(jsonExpRes.status, 200);
     const jsonExp = (await jsonExpRes.json()) as { rowCount: number; items: Array<{ poNumber: string }> };
-    assert.ok(jsonExp.items.some((i) => i.poNumber === `${RUN_ID}-ADMIN`));
+    assert.ok(jsonExp.items.some((i) => i.poNumber === `${RUN_ID}-C2`));
 
     // 6. Role-scoped Analytics API
-    const procAnalyticsRes = await fetch(
+    const c1AnalyticsRes = await fetch(
       `${BASE}/api/analytics?fromDate=2026-11-19&toDate=2026-11-26`,
-      { headers: { Cookie: procCookie } }
+      { headers: { Cookie: creator1Cookie } }
     );
-    assert.equal(procAnalyticsRes.status, 200);
-    const procAnalytics = (await procAnalyticsRes.json()) as {
+    assert.equal(c1AnalyticsRes.status, 200);
+    const c1Analytics = (await c1AnalyticsRes.json()) as {
       role: string;
       analytics: { summary: { total: number }; vendorSpending: Array<{ vendorName: string }> };
     };
-    assert.equal(procAnalytics.role, "PROCUREMENT");
+    assert.equal(c1Analytics.role, "CREATOR");
     assert.ok(
-      !procAnalytics.analytics.vendorSpending.some((v) => v.vendorName === "Admin Secret Vendor"),
-      "Procurement analytics must not leak Admin's vendor"
+      !c1Analytics.analytics.vendorSpending.some((v) => v.vendorName === "Creator2 Secret Vendor"),
+      "Creator1 analytics must not leak Creator2's vendor"
     );
 
     const adminAnalyticsRes = await fetch(

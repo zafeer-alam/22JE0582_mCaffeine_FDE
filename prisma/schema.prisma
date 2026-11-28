@@ -9,9 +9,11 @@ datasource db {
 
 enum RoleName {
   ADMIN
+  CREATOR
+  APPROVER
+  CREATOR_APPROVER
   PROCUREMENT
   FINANCE
-  APPROVER
 }
 
 enum PurchaseOrderStatus {

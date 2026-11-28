@@ -5,10 +5,7 @@ import { getClientIp } from "@/lib/auth";
 import { requirePermission } from "@/lib/rbac";
 import { serializePO } from "@/lib/po-auth";
 import { runPOValidationAndReconciliation } from "@/lib/po-reconciliation";
-import {
-  getRequiredApprovalLevels,
-  notifyRoles,
-} from "@/lib/approval-routing";
+import { APPROVER_ROLES, notifyRoles } from "@/lib/approval-routing";
 import { logError, logInfo, logWarn } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
@@ -48,7 +45,14 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    if (auth.user.role === "PROCUREMENT" && existing.creatorId !== auth.user.id) {
+    // Strict ownership: only the PO's creator can submit or resubmit it
+    if (existing.creatorId !== auth.user.id) {
+      if (auth.user.role === "CREATOR_APPROVER") {
+        return NextResponse.json(
+          { error: "Forbidden: you can only submit Purchase Orders that you created." },
+          { status: 403 }
+        );
+      }
       return NextResponse.json(
         { error: "Purchase Order not found." },
         { status: 404 }
@@ -141,11 +145,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
         { maxWait: 10000, timeout: 15000 }
       );
 
-      const firstCritical = report.discrepancies.find((d) => d.severity === "FAIL");
-      logWarn("api.pos.submit", "Submission blocked by critical validation failure", {
-        poId: id,
-        criticalCount: report.criticalCount,
-      });
+      const firstCritical = report.discrepancies.find(
+        (d) => d.severity === "FAIL"
+      );
+      logWarn(
+        "api.pos.submit",
+        "Submission blocked by critical validation failure",
+        {
+          poId: id,
+          criticalCount: report.criticalCount,
+        }
+      );
 
       return NextResponse.json(
         {
@@ -159,7 +169,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     const previousStatus = existing.status;
-    const routing = getRequiredApprovalLevels(docTotalNum);
+    const isResubmission = previousStatus === "REJECTED";
+    const auditAction = isResubmission ? "PO_RESUBMITTED" : "PO_SUBMITTED";
 
     const didSubmit = await prisma.$transaction(
       async (tx) => {
@@ -172,9 +183,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
             status: "SUBMITTED",
             submittedAt: new Date(),
             rejectionReason: null,
-            requiredApprovalLevels: routing.requiredLevels,
+            requiredApprovalLevels: 1,
             currentApprovalLevel: 1,
-            financeStatus: "PENDING",
+            financeStatus: "NOT_REQUIRED",
             lastValidationStatus: report.overallStatus,
             lastValidatedAt: new Date(),
           },
@@ -183,17 +194,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
         if (result.count === 0) {
           return false;
         }
-
-        // Reset and create sequential approval steps (L1, and L2 if high-value)
-        await tx.pOApprovalStep.deleteMany({ where: { purchaseOrderId: id } });
-        await tx.pOApprovalStep.createMany({
-          data: routing.steps.map((s) => ({
-            purchaseOrderId: id,
-            level: s.level,
-            requiredRole: s.requiredRole,
-            status: "PENDING",
-          })),
-        });
 
         await tx.pOValidationRun.create({
           data: {
@@ -214,37 +214,29 @@ export async function POST(request: NextRequest, context: RouteContext) {
           data: {
             userId: auth.user.id,
             purchaseOrderId: id,
-            action: "PO_SUBMITTED",
+            action: auditAction,
             entityType: "PurchaseOrder",
             entityId: id,
             metadata: {
               poNumber: existing.poNumber,
               previousStatus,
               newStatus: "SUBMITTED",
-              requiredApprovalLevels: routing.requiredLevels,
+              isResubmission,
               validationStatus: report.overallStatus,
             },
             ipAddress,
           },
         });
 
-        // Notify L1 Approvers and Finance reviewers
         await notifyRoles(tx, {
-          roles: ["APPROVER"],
+          roles: APPROVER_ROLES,
           excludeUserIds: [auth.user.id],
           purchaseOrderId: id,
           type: "PO_SUBMITTED",
-          title: `PO ${existing.poNumber} awaiting L1 approval`,
-          message: `${auth.user.name} submitted ${existing.poNumber} (${existing.vendorName}) for ${routing.requiredLevels === 2 ? "L1/L2" : "L1"} approval.`,
-        });
-
-        await notifyRoles(tx, {
-          roles: ["FINANCE"],
-          excludeUserIds: [auth.user.id],
-          purchaseOrderId: id,
-          type: "FINANCE_REVIEW_REQUESTED",
-          title: `Finance review needed: ${existing.poNumber}`,
-          message: `${existing.poNumber} has been submitted and is ready for financial & GST verification.`,
+          title: isResubmission
+            ? `PO ${existing.poNumber} resubmitted for approval`
+            : `PO ${existing.poNumber} awaiting approval`,
+          message: `${auth.user.name} ${isResubmission ? "resubmitted" : "submitted"} ${existing.poNumber} (${existing.vendorName}) for approval.`,
         });
 
         return true;
@@ -264,14 +256,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       include: {
         creator: { select: { id: true, name: true, email: true } },
         decidedBy: { select: { id: true, name: true, email: true } },
-        financeReviewedBy: { select: { id: true, name: true, email: true } },
         lineItems: { orderBy: { sortOrder: "asc" } },
-        approvalSteps: {
-          orderBy: { level: "asc" },
-          include: {
-            decidedBy: { select: { id: true, name: true, email: true } },
-          },
-        },
         documents: {
           orderBy: { createdAt: "desc" },
           include: {
@@ -311,7 +296,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     logInfo("api.pos.submit", "Purchase order submitted", {
       poId: id,
       poNumber: existing.poNumber,
-      requiredApprovalLevels: routing.requiredLevels,
+      isResubmission,
       userId: auth.user.id,
     });
 

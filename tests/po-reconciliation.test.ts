@@ -1,7 +1,11 @@
 import test, { describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { PrismaClient } from "@prisma/client";
-import { startTestServer, type TestServerHandle } from "./helpers/test-server";
+import {
+  getTestUserPassword,
+  startTestServer,
+  type TestServerHandle,
+} from "./helpers/test-server";
 import {
   runPOValidationAndReconciliation,
   type POValidationInput,
@@ -142,7 +146,7 @@ describe("Unit: Mathematical Validation & PDF-to-PO Reconciliation Engine", () =
 describe("Integration: Validation API, Submission Blocking, Manual Correction & Revalidation History", () => {
   const PORT = 3095;
   let BASE = `http://127.0.0.1:${PORT}`;
-  const DEV_PASSWORD = process.env.SEED_DEFAULT_PASSWORD || "DevPass@123!";
+  const DEV_PASSWORD = getTestUserPassword();
   const RUN_ID = `RECON-${Date.now()}`;
 
   let server: TestServerHandle | null = null;
@@ -181,7 +185,7 @@ describe("Integration: Validation API, Submission Blocking, Manual Correction & 
   });
 
   test("blocks submission on GST/total FAIL, logs manual correction, revalidates to PASS, and submits", async () => {
-    const procCookie = await loginAs("procurement@mcaffeine.local");
+    const procCookie = await loginAs("creator1@mcaffeine.local");
 
     // 1. Create PO with mismatched GST & grand total
     const createRes = await fetch(`${BASE}/api/pos`, {
