@@ -147,6 +147,20 @@ export function serializePO(po: {
     createdAt: Date;
     user: { id: string; name: string; email: string; role: { name: string } } | null;
   }>;
+  documents?: Array<{
+    id: string;
+    originalFilename: string;
+    mimeType: string;
+    fileSize: number;
+    extractionStatus: string;
+    extractionMethod: string;
+    extractedText: string | null;
+    pageTexts: unknown;
+    structuredData: unknown;
+    extractionError: string | null;
+    createdAt: Date;
+    uploadedBy: { id: string; name: string; email: string } | null;
+  }>;
 }) {
   const docTotalNum = Number(po.documentTotal.toString());
   const calcTotalNum = Number(po.calculatedTotal.toString());
@@ -198,6 +212,24 @@ export function serializePO(po: {
                   role: log.user.role.name,
                 }
               : null,
+          })),
+        }
+      : {}),
+    ...(po.documents !== undefined
+      ? {
+          documents: po.documents.map((doc) => ({
+            id: doc.id,
+            originalFilename: doc.originalFilename,
+            mimeType: doc.mimeType,
+            fileSize: doc.fileSize,
+            extractionStatus: doc.extractionStatus,
+            extractionMethod: doc.extractionMethod,
+            extractedText: doc.extractedText,
+            pageTexts: doc.pageTexts,
+            structuredData: doc.structuredData,
+            extractionError: doc.extractionError,
+            createdAt: doc.createdAt.toISOString(),
+            uploadedBy: doc.uploadedBy,
           })),
         }
       : {}),
