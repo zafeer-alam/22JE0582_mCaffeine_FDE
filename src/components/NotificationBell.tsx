@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 interface NotificationItem {
   id: string;
@@ -18,6 +18,7 @@ export function NotificationBell() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   const loadNotifications = useCallback(async () => {
     setLoading(true);
@@ -38,6 +39,27 @@ export function NotificationBell() {
   useEffect(() => {
     void loadNotifications();
   }, [loadNotifications]);
+
+  useEffect(() => {
+    if (!open) return;
+    function handleOutside(e: MouseEvent) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        setOpen(false);
+      }
+    }
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [open]);
 
   async function markAllRead() {
     const res = await fetch("/api/notifications", {
@@ -66,7 +88,7 @@ export function NotificationBell() {
   }
 
   return (
-    <div className="relative">
+    <div ref={containerRef} className="relative">
       <button
         type="button"
         onClick={() => {
@@ -74,46 +96,80 @@ export function NotificationBell() {
           setOpen(next);
           if (next) void loadNotifications();
         }}
-        className="relative rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-        aria-label="Notifications"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={
+          unreadCount > 0
+            ? `Notifications, ${unreadCount} unread`
+            : "Notifications"
+        }
+        className="relative inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs hover:border-[#DBEAFE] hover:bg-[#F8FAFC] hover:text-[#1E40AF]"
       >
-        Alerts
+        <svg
+          className="h-4 w-4 text-slate-600"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        </svg>
+        <span className="hidden sm:inline">Alerts</span>
         {unreadCount > 0 && (
-          <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+          <span
+            aria-live="polite"
+            className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-[#DC2626] px-1 font-mono text-[10px] font-bold text-white"
+          >
             {unreadCount}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="absolute right-0 z-30 mt-2 w-80 rounded-xl border border-slate-200 bg-white shadow-xl">
-          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
-            <span className="text-xs font-semibold text-slate-900">
-              Notifications ({unreadCount} unread)
+        <div
+          role="dialog"
+          aria-label="Notifications panel"
+          className="absolute right-0 z-30 mt-2 w-80 overflow-hidden rounded-xl border border-[#DBEAFE] bg-white shadow-xl sm:w-96"
+        >
+          <div className="flex items-center justify-between border-b border-slate-100 bg-[#F8FAFC] px-4 py-3">
+            <span className="text-xs font-semibold text-[#1E3A8A]">
+              Notifications{" "}
+              <span className="font-mono text-slate-500">
+                ({unreadCount} unread)
+              </span>
             </span>
             {unreadCount > 0 && (
               <button
                 type="button"
                 onClick={() => void markAllRead()}
-                className="text-[11px] font-semibold text-blue-700 hover:underline"
+                className="text-[11px] font-semibold text-[#1E40AF] hover:underline"
               >
                 Mark all read
               </button>
             )}
           </div>
 
-          <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+          <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto">
             {loading && items.length === 0 ? (
-              <p className="p-4 text-center text-xs text-slate-500">Loading...</p>
+              <div className="space-y-2.5 p-4">
+                <div className="h-3 w-3/4 animate-pulse rounded bg-slate-100" />
+                <div className="h-3 w-1/2 animate-pulse rounded bg-slate-100" />
+              </div>
             ) : items.length === 0 ? (
-              <p className="p-4 text-center text-xs text-slate-500">
-                No notifications yet.
+              <p className="p-6 text-center text-xs text-slate-500">
+                You are all caught up. No notifications yet.
               </p>
             ) : (
               items.map((n) => (
                 <div
                   key={n.id}
-                  className={`p-3 text-xs ${n.isRead ? "bg-white" : "bg-blue-50/50"}`}
+                  className={`p-3.5 text-xs ${
+                    n.isRead ? "bg-white" : "bg-[#EFF6FF]/70"
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <p className="font-semibold text-slate-900">{n.title}</p>
@@ -121,15 +177,17 @@ export function NotificationBell() {
                       <button
                         type="button"
                         onClick={() => void markOneRead(n.id)}
-                        className="shrink-0 text-[10px] font-semibold text-blue-700 hover:underline"
+                        className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#1E40AF] hover:bg-[#DBEAFE]/60"
                       >
-                        Read
+                        Mark read
                       </button>
                     )}
                   </div>
-                  <p className="mt-0.5 text-slate-600">{n.message}</p>
-                  <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
-                    <span>
+                  <p className="mt-1 leading-relaxed text-slate-600">
+                    {n.message}
+                  </p>
+                  <div className="mt-2 flex items-center justify-between text-[10px] text-slate-500">
+                    <span className="font-mono">
                       {new Date(n.createdAt).toLocaleString("en-IN", {
                         timeZone: "Asia/Kolkata",
                       })}{" "}
@@ -139,7 +197,7 @@ export function NotificationBell() {
                       <Link
                         href={`/dashboard/pos/${n.purchaseOrderId}`}
                         onClick={() => setOpen(false)}
-                        className="font-semibold text-slate-800 hover:underline"
+                        className="font-semibold text-[#1E40AF] hover:underline"
                       >
                         Open PO &rarr;
                       </Link>

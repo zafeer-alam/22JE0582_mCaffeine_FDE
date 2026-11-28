@@ -11,6 +11,7 @@ import {
   validatePdfUpload,
 } from "@/lib/storage";
 import { runPdfExtractionPipeline } from "@/lib/pdf-extractor";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { logError, logInfo } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,17 @@ export async function POST(request: NextRequest) {
   const auth = await requirePermission(request, "po:edit");
   if (!auth.ok) {
     return auth.response;
+  }
+
+  const rl = checkRateLimit(`upload:${auth.user.id}`, 25, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many PDF upload requests. Please wait a moment and try again." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rl.retryAfterSeconds) },
+      }
+    );
   }
 
   let formData: FormData;

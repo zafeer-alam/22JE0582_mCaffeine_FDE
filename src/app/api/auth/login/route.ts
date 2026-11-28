@@ -8,6 +8,7 @@ import {
   verifyPasswordTimingSafe,
 } from "@/lib/auth";
 import { getPermissionsForRole } from "@/lib/rbac";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { logError, logInfo, logWarn } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +28,18 @@ const loginSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
+  const clientIp = getClientIp(request) || "local";
+  const rl = checkRateLimit(`login:${clientIp}`, 40, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many sign-in attempts. Please wait a minute and try again." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rl.retryAfterSeconds) },
+      }
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();

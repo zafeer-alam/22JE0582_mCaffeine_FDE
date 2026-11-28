@@ -171,6 +171,8 @@ export const listPOQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(10),
   status: z.enum(["DRAFT", "SUBMITTED", "APPROVED", "REJECTED"]).optional(),
   search: z.string().trim().max(100).optional(),
+  fromDate: z.string().regex(isoDateRegex).optional(),
+  toDate: z.string().regex(isoDateRegex).optional(),
 });
 
 export function formatDisplayDate(isoDate: string | Date): string {
