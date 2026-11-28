@@ -17,6 +17,7 @@ import {
 import {
   normalizeDateToISO,
   parseCurrencyAmount,
+  parseStructuredPOData,
 } from "../src/lib/po-structured-parser";
 
 describe("Unit: PDF Validation, Storage Path Safety & Text Quality", () => {
@@ -91,9 +92,102 @@ describe("Unit: PDF Validation, Storage Path Safety & Text Quality", () => {
     assert.equal(normalizeDateToISO("15-11-2026"), "2026-11-15");
     assert.equal(normalizeDateToISO("15/11/2026"), "2026-11-15");
     assert.equal(normalizeDateToISO("15 Nov 2026"), "2026-11-15");
+    assert.equal(normalizeDateToISO("28-Nov-2026"), "2026-11-28");
     assert.equal(parseCurrencyAmount("₹1,24,500.00"), 124500);
     assert.equal(parseCurrencyAmount("Rs. 124500"), 124500);
     assert.equal(parseCurrencyAmount("INR 1,24,500"), 124500);
+  });
+
+  test("regression: parses PO-TEST-001 letterhead, 28-Nov-2026 date, CGST+SGST, and Description-SKU rows", () => {
+    const text = [
+      "PURCHASE ORDER",
+      "ABC Packaging Solutions",
+      "Unit 12, Industrial Estate, Pune, Maharashtra 411019",
+      "GSTIN: 27AABCU9603R1ZX",
+      "PO Number PO-TEST-001 PO Date 28-Nov-2026",
+      "Buyer mCaffeine Procurement Currency INR",
+      "Delivery To mCaffeine Warehouse, Pune Payment Terms Net 30 days",
+      "Order Items",
+      "# Description SKU Qty Unit Price Amount",
+      "1 Packaging boxes PKG-BOX-001 1,000 25.00 25,000.00",
+      "2 Product labels LBL-PRD-002 5,000 5.00 25,000.00",
+      "Subtotal INR 50,000.00",
+      "CGST (9%) INR 4,500.00",
+      "SGST (9%) INR 4,500.00",
+      "Grand Total INR 59,000.00",
+    ].join("\n");
+
+    const parsed = parseStructuredPOData(
+      [{ page: 1, text, method: "TEXT_LAYER" }],
+      "TEXT_LAYER"
+    );
+
+    assert.equal(parsed.vendorName.value, "ABC Packaging Solutions");
+    assert.equal(parsed.vendorName.sourcePage, 1);
+    assert.equal(parsed.vendorName.extractionMethod, "TEXT_LAYER");
+    assert.ok(parsed.vendorName.confidence > 0);
+    assert.equal(
+      parsed.vendorAddress.value,
+      "Unit 12, Industrial Estate, Pune, Maharashtra 411019"
+    );
+    assert.equal(parsed.poNumber.value, "PO-TEST-001");
+    assert.equal(parsed.poDate.value, "2026-11-28");
+    assert.equal(parsed.gstin.value, "27AABCU9603R1ZX");
+    assert.equal(parsed.subtotal.value, 50000);
+    assert.equal(parsed.taxAmount.value, 9000);
+    assert.equal(parsed.grandTotal.value, 59000);
+    assert.equal(parsed.lineItems.length, 2);
+    assert.deepEqual(
+      parsed.lineItems.map((li) => ({
+        sku: li.sku,
+        description: li.description,
+        quantity: li.quantity,
+        unitPrice: li.unitPrice,
+        totalAmount: li.totalAmount,
+      })),
+      [
+        {
+          sku: "PKG-BOX-001",
+          description: "Packaging boxes",
+          quantity: 1000,
+          unitPrice: 25,
+          totalAmount: 25000,
+        },
+        {
+          sku: "LBL-PRD-002",
+          description: "Product labels",
+          quantity: 5000,
+          unitPrice: 5,
+          totalAmount: 25000,
+        },
+      ]
+    );
+    assert.equal(parsed.calculatedLineTotal, 50000);
+    assert.equal(parsed.totalsMatch, true);
+  });
+
+  test("regression: parses IGST tax format correctly", () => {
+    const text = [
+      "PURCHASE ORDER",
+      "Vendor: InterState Plastics Pvt Ltd",
+      "PO Number: PO-IGST-009 PO Date: 28/Nov/2026",
+      "1 Bottles BTL-PET-01 2,000 10.00 20,000.00",
+      "Subtotal: INR 20,000.00",
+      "IGST (18%): INR 3,600.00",
+      "Grand Total: INR 23,600.00",
+    ].join("\n");
+
+    const parsed = parseStructuredPOData(
+      [{ page: 1, text, method: "TEXT_LAYER" }],
+      "TEXT_LAYER"
+    );
+    assert.equal(parsed.vendorName.value, "InterState Plastics Pvt Ltd");
+    assert.equal(parsed.poDate.value, "2026-11-28");
+    assert.equal(parsed.subtotal.value, 20000);
+    assert.equal(parsed.taxAmount.value, 3600);
+    assert.equal(parsed.grandTotal.value, 23600);
+    assert.equal(parsed.lineItems.length, 1);
+    assert.equal(parsed.totalsMatch, true);
   });
 });
 
